@@ -1,0 +1,2 @@
+# Build-only dependency. Not required at runtime.
+pyinstaller==6.10.0

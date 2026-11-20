@@ -1,0 +1,4 @@
+# Runtime dependencies.
+# PySide6-Essentials contains QtWidgets/QtGui/QtCore and is smaller than full PySide6.
+PySide6-Essentials==6.9.0
+mido==1.3.3

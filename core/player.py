@@ -1,0 +1,470 @@
+"""演奏状态机与调度执行。
+
+播放器负责:
+    - 倒计时和前台窗口检查。
+    - 八度重置/切换。
+    - 按时间表按下和释放功能键。
+    - 暂停、继续、急停和异常释放。
+
+它不解析 MIDI，也不做音高映射；这些由 core.midi_parser、core.arranger、
+core.mapper 和 core.playback 完成。
+"""
+
+from __future__ import annotations
+
+import math
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from core.instrument import InstrumentProfile
+from core.keybinds import FUNCTIONS, KeyBindings
+from core.playback import PlaybackPlan, ScheduledNote
+from input.backend import InputBackend
+from win.window import WindowFocusError, ensure_gw2_foreground
+
+
+ProgressCallback = Callable[[float, float, int], None]
+"""进度回调: ``(当前时间, 总时长, 已演奏音符数)``。"""
+
+LogCallback = Callable[[str], None]
+"""日志回调。"""
+
+
+class PlayerError(RuntimeError):
+    """播放器状态或参数错误。"""
+
+
+@dataclass(frozen=True)
+class PlayerConfig:
+    """播放器参数。"""
+
+    countdown_seconds: float = 5.0
+    startup_delay_ms: int = 300
+    switch_hold_ms: int = 30
+    switch_gap_ms: int = 40
+    reset_octave: bool = True
+    allow_any_window: bool = False
+    verbose: bool = True
+
+    def __post_init__(self) -> None:
+        """校验参数。
+
+        Raises:
+            PlayerError: 参数为负数或时长不合理。
+        """
+        if self.countdown_seconds < 0:
+            raise PlayerError("countdown_seconds 不能为负数")
+        if self.startup_delay_ms < 0:
+            raise PlayerError("startup_delay_ms 不能为负数")
+        if self.switch_hold_ms <= 0:
+            raise PlayerError("switch_hold_ms 必须大于 0")
+        if self.switch_gap_ms < 0:
+            raise PlayerError("switch_gap_ms 不能为负数")
+
+
+@dataclass
+class PlaybackReport:
+    """播放结果。"""
+
+    played: int = 0
+    stopped: bool = False
+    paused_count: int = 0
+    max_late_ms: float = 0.0
+    elapsed: float = 0.0
+    errors: list[str] = field(default_factory=list)
+
+
+class Player:
+    """按时间表演奏的播放器。"""
+
+    def __init__(
+        self,
+        backend: InputBackend,
+        keybinds: KeyBindings,
+        profile: InstrumentProfile,
+        config: PlayerConfig | None = None,
+        progress_callback: ProgressCallback | None = None,
+        log_callback: LogCallback | None = None,
+    ) -> None:
+        """初始化播放器。
+
+        Args:
+            backend: 键盘输入后端。
+            keybinds: 用户键位配置。
+            profile: 乐器配置。
+            config: 播放参数。
+            progress_callback: 每个音符后的进度回调。
+            log_callback: 日志回调；提供时替代控制台输出。
+
+        Raises:
+            PlayerError: 键位配置缺少功能。
+        """
+        self._backend = backend
+        self._keybinds = keybinds
+        self._profile = profile
+        self._config = config or PlayerConfig()
+        self._stop_event = threading.Event()
+        self._pause_event = threading.Event()
+        self._state_lock = threading.Lock()
+        self._paused_total = 0.0
+        self._pause_started_at: float | None = None
+        self._pause_count = 0
+        self._current_octave = profile.start_octave
+        self._playing = False
+        self._report = PlaybackReport()
+        self._progress_callback = progress_callback
+        self._log_callback = log_callback
+        self._plan_duration = 0.0
+
+        try:
+            self._chords = {
+                function.function_id: keybinds.get(function.function_id)
+                for function in FUNCTIONS
+            }
+        except Exception as exc:  # noqa: BLE001 - 转换为播放器错误
+            raise PlayerError(f"键位配置不完整: {exc}") from exc
+
+    @property
+    def is_playing(self) -> bool:
+        """返回是否正在播放。"""
+        return self._playing
+
+    @property
+    def is_paused(self) -> bool:
+        """返回是否处于暂停状态。"""
+        return self._pause_event.is_set()
+
+    def request_pause_toggle(self) -> None:
+        """切换暂停/继续状态，供热键线程调用。"""
+        with self._state_lock:
+            if not self._playing or self._stop_event.is_set():
+                return
+            if self._pause_event.is_set():
+                self._pause_event.clear()
+            else:
+                self._pause_event.set()
+
+    def request_stop(self) -> None:
+        """请求停止演奏，供热键线程调用。"""
+        with self._state_lock:
+            self._stop_event.set()
+
+    def play(self, plan: PlaybackPlan) -> PlaybackReport:
+        """执行演奏时间表。
+
+        Args:
+            plan: 演奏时间表。
+
+        Returns:
+            播放结果。
+
+        Raises:
+            PlayerError: 播放器已在运行。
+        """
+        with self._state_lock:
+            if self._playing:
+                raise PlayerError("播放器已在运行")
+            self._playing = True
+
+        self._reset_state()
+        started_at = time.perf_counter()
+        timeline_start = 0.0
+
+        try:
+            if not plan.notes:
+                return self._report
+
+            self._log(
+                f"准备播放 {len(plan.notes)} 个音符，预计 {plan.duration:.1f} 秒"
+            )
+            if not self._run_countdown():
+                self._report.stopped = True
+                return self._report
+
+            if not self._config.allow_any_window:
+                try:
+                    info = ensure_gw2_foreground()
+                    self._log(f"目标窗口: {info.describe()}")
+                except WindowFocusError as exc:
+                    self._report.errors.append(str(exc))
+                    self._log(f"错误: {exc}")
+                    return self._report
+
+            if not self._prepare_octave():
+                self._report.stopped = True
+                return self._report
+
+            if not self._sleep_with_stop(self._config.startup_delay_ms / 1000.0):
+                self._report.stopped = True
+                return self._report
+
+            timeline_start = time.perf_counter()
+            self._plan_duration = plan.duration
+            self._emit_progress(0.0, plan.duration, 0)
+            for note in plan.notes:
+                if not self._play_note(note, timeline_start):
+                    break
+        except Exception as exc:  # noqa: BLE001 - 记录后统一收尾
+            self._report.errors.append(str(exc))
+            self._log(f"错误: {exc}")
+        finally:
+            try:
+                self._backend.release_all()
+            except Exception as exc:  # noqa: BLE001
+                self._report.errors.append(f"释放按键失败: {exc}")
+            self._report.stopped = self._stop_event.is_set()
+            self._report.paused_count = self._pause_count
+            self._report.elapsed = time.perf_counter() - started_at
+            with self._state_lock:
+                self._playing = False
+            self._log(
+                f"演奏结束：{self._report.played} 个音符，"
+                f"用时 {self._report.elapsed:.1f} 秒"
+            )
+
+        return self._report
+
+    def _reset_state(self) -> None:
+        """重置播放状态。"""
+        with self._state_lock:
+            self._stop_event.clear()
+            self._pause_event.clear()
+        self._paused_total = 0.0
+        self._pause_started_at = None
+        self._pause_count = 0
+        self._current_octave = self._profile.start_octave
+        self._report = PlaybackReport()
+
+    def _run_countdown(self) -> bool:
+        """执行倒计时。
+
+        Returns:
+            未被停止时返回 True。
+        """
+        seconds = int(math.ceil(self._config.countdown_seconds))
+        for remaining in range(seconds, 0, -1):
+            if self._stop_event.is_set():
+                return False
+            self._log(f"{remaining} 秒后开始...")
+            if not self._sleep_with_stop(1.0):
+                return False
+        return True
+
+    def _prepare_octave(self) -> bool:
+        """重置或假设起始八度。
+
+        Returns:
+            未被停止时返回 True。
+        """
+        if self._config.reset_octave:
+            down_chord = self._chords["octave_down"]
+            for _index in range(max(1, self._profile.octave_count)):
+                if self._stop_event.is_set():
+                    return False
+                self._backend.tap(down_chord, self._config.switch_hold_ms)
+                if not self._sleep_with_stop(self._config.switch_gap_ms / 1000.0):
+                    return False
+            self._current_octave = 0
+            self._log("八度重置到 0")
+        else:
+            self._current_octave = self._profile.start_octave
+            self._log(
+                f"假设乐器处于八度 {self._current_octave}；"
+                "如果手动切换过八度，请重新装备乐器或启用八度重置"
+            )
+        return True
+
+    def _play_note(self, note: ScheduledNote, timeline_start: float) -> bool:
+        """等待并演奏一个音符组。
+
+        Args:
+            note: 时间表音符。
+            timeline_start: 时间表基准时间。
+
+        Returns:
+            未被停止时返回 True。
+        """
+        base_deadline = timeline_start + note.time
+        if not self._wait_for_deadline(base_deadline):
+            return False
+
+        if not self._ensure_focus_or_pause():
+            return False
+
+        if not self._set_octave(note.octave):
+            return False
+
+        desired = base_deadline + self._paused_total
+        late_ms = max(0.0, (time.perf_counter() - desired) * 1000.0)
+        self._report.max_late_ms = max(self._report.max_late_ms, late_ms)
+
+        chords = [self._chords[function_id] for function_id in note.functions]
+        pressed = []
+        try:
+            for chord in chords:
+                self._backend.press(chord)
+                pressed.append(chord)
+            time.sleep(note.hold_ms / 1000.0)
+        finally:
+            for chord in reversed(pressed):
+                self._backend.release(chord)
+
+        self._report.played += 1
+        self._emit_progress(
+            note.time + note.hold_ms / 1000.0,
+            self._plan_duration,
+            self._report.played,
+        )
+        return True
+
+    def _wait_for_deadline(self, base_deadline: float) -> bool:
+        """等待到目标时间，处理暂停和停止。
+
+        Args:
+            base_deadline: 不含暂停时长的目标时间。
+
+        Returns:
+            未被停止时返回 True。
+        """
+        while True:
+            if self._stop_event.is_set():
+                return False
+            if self._pause_event.is_set():
+                if not self._handle_pause():
+                    return False
+                continue
+
+            remaining = base_deadline + self._paused_total - time.perf_counter()
+            if remaining <= 0:
+                return True
+            if remaining > 0.002:
+                time.sleep(min(0.01, remaining - 0.002))
+            else:
+                # 最后约 2 毫秒让出时间片，降低 sleep 粒度造成的抖动。
+                time.sleep(0)
+
+    def _ensure_focus_or_pause(self) -> bool:
+        """检查前台窗口；失焦时暂停等待。
+
+        Returns:
+            未停止时返回 True。
+        """
+        if self._config.allow_any_window:
+            return True
+        try:
+            ensure_gw2_foreground()
+            return True
+        except WindowFocusError as exc:
+            self._log(f"{exc}。已暂停，切回游戏后按暂停热键继续。")
+            self._pause_event.set()
+            return self._handle_pause()
+
+    def _set_octave(self, target: int) -> bool:
+        """切换当前八度。
+
+        Args:
+            target: 目标八度。
+
+        Returns:
+            未被停止时返回 True。
+        """
+        target = max(0, min(target, self._profile.octave_count - 1))
+        if target == self._current_octave:
+            return True
+
+        function_id = "octave_up" if target > self._current_octave else "octave_down"
+        chord = self._chords[function_id]
+        step = 1 if target > self._current_octave else -1
+
+        while self._current_octave != target:
+            if self._stop_event.is_set():
+                return False
+            if self._pause_event.is_set() and not self._handle_pause():
+                return False
+            self._backend.tap(chord, self._config.switch_hold_ms)
+            self._current_octave += step
+            if not self._sleep_with_stop(self._config.switch_gap_ms / 1000.0):
+                return False
+        return True
+
+    def _handle_pause(self) -> bool:
+        """处理暂停，直到继续或停止。
+
+        Returns:
+            继续播放返回 True，停止返回 False。
+        """
+        if self._pause_started_at is None:
+            self._pause_started_at = time.perf_counter()
+            self._pause_count += 1
+            self._backend.release_all()
+            self._log("已暂停。按暂停热键继续，按急停热键停止。")
+
+        while self._pause_event.is_set():
+            if self._stop_event.is_set():
+                self._finish_pause()
+                return False
+            time.sleep(0.02)
+
+        self._finish_pause()
+        return not self._stop_event.is_set()
+
+    def _finish_pause(self) -> None:
+        """结束暂停并累计暂停时长。"""
+        if self._pause_started_at is None:
+            return
+        self._paused_total += time.perf_counter() - self._pause_started_at
+        self._pause_started_at = None
+        self._log("继续播放")
+
+    def _sleep_with_stop(self, seconds: float) -> bool:
+        """可被停止/暂停中断的等待。
+
+        Args:
+            seconds: 等待时长。
+
+        Returns:
+            未被停止时返回 True。
+        """
+        deadline = time.perf_counter() + max(0.0, seconds)
+        while True:
+            if self._stop_event.is_set():
+                return False
+            if self._pause_event.is_set():
+                if not self._handle_pause():
+                    return False
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                return True
+            time.sleep(min(0.01, remaining))
+
+    def _emit_progress(self, current: float, total: float, played: int) -> None:
+        """安全地调用进度回调。
+
+        Args:
+            current: 当前时间。
+            total: 总时长。
+            played: 已演奏音符数。
+        """
+        if self._progress_callback is None:
+            return
+        try:
+            self._progress_callback(
+                max(0.0, min(current, total)),
+                max(total, 0.0),
+                played,
+            )
+        except Exception as exc:  # noqa: BLE001 - 进度回调不能中断演奏
+            print(f"[警告] 进度回调失败: {exc}", flush=True)
+
+    def _log(self, message: str) -> None:
+        """输出播放器日志。
+
+        Args:
+            message: 日志内容。
+        """
+        if self._log_callback is not None:
+            self._log_callback(message)
+        elif self._config.verbose:
+            print(message, flush=True)
