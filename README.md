@@ -349,7 +349,7 @@ py -3 spike/send_keys_spike.py --allow-any-window --countdown 5 --keys "1 2 3 4 
 ### 使用流程
 
 1. 点击“添加”或 `Ctrl+O` 添加 MIDI，选中曲谱。
-2. 选择乐器和轨道。不确定时先用“合并全部轨道”。
+2. 选择乐器和轨道。不确定时先用“合并全部轨道”。长笛用户请选择“长笛（E 大调）”预设，八度切换和停止演奏会自动使用长笛键位。
 3. 需要时调整参数；先用“测试音阶”确认游戏能稳定接收按键。
 4. 点击“播放”，在倒计时内切回游戏窗口。
 5. 默认热键：`Ctrl+Alt+F7` 播放，`Ctrl+Alt+F8` 暂停/继续，`Ctrl+Alt+F10` 停止。
@@ -417,7 +417,7 @@ py -3 spike/send_keys_spike.py --allow-any-window --countdown 5 --keys "1 2 3 4 
    ```
 
 3. 点击某个键位按钮，然后按下游戏内对应的键。按 `Esc` 取消。
-4. 重复键位会被拒绝；`Alt+F4`、`Ctrl+Esc` 等系统组合禁止使用；带修饰键的组合会显示风险提示。
+4. 重复键位会被拒绝，但标准八度组和长笛八度组之间允许共用键位；`Alt+F4`、`Ctrl+Esc` 等系统组合禁止使用；带修饰键的组合会显示风险提示。
 5. 点击“保存”，配置写入 `profiles/keybinds.json`。
 6. 用按键探针验证自定义键位：
 
@@ -429,7 +429,7 @@ py -3 spike/send_keys_spike.py --allow-any-window --countdown 5 --keys "1 2 3 4 
    py -3 spike/send_profile_spike.py --allow-any-window --functions notes
    ```
 
-   探针窗口中应显示你设置的按键。使用 `--functions all` 可以测试全部 15 个功能。
+   探针窗口中应显示你设置的按键。使用 `--functions all` 可以测试全部 17 个功能。
 
 ### 可配置的功能
 
@@ -437,9 +437,18 @@ py -3 spike/send_keys_spike.py --allow-any-window --countdown 5 --keys "1 2 3 4 
 |---|---|---|
 | 音阶 | 音阶 1 到 8 | `1` 到 `8` |
 | 变化音 | 变化音 1 到 5 | `F1` 到 `F5` |
-| 八度 | 降八度、升八度 | `9`、`0` |
+| 标准八度 | 降八度、升八度 | `9`、`0` |
+| 长笛八度 | 八度切换、停止演奏 | `9`、`0` |
 
 默认值只是起点，请以游戏内实际设置为准。
+
+**长笛用户注意：**
+
+- 游戏内长笛的 `9` 键同时承担升八度和降八度，`0` 键用于停止演奏。
+- 在主界面选择“长笛（E 大调）”预设；在键位设置里把“八度切换（长笛）”设为 `9`，“停止演奏（长笛）”设为 `0`。
+- 标准八度组和长笛八度组可以共用相同键位，这两组之间的重复不会被拒绝。
+- 工具无法向长笛发送独立的“降八度重置”。播放前请重新装备长笛，确保它处于默认八度；播放器会在日志中提示。
+- 其他乐器仍使用“降八度/升八度”标准组；没有实测过的乐器请不要随意套用长笛行为。
 
 ### 配置文件
 
@@ -453,7 +462,9 @@ py -3 spike/send_keys_spike.py --allow-any-window --countdown 5 --keys "1 2 3 4 
     "note_1": {"key": "1", "modifiers": []},
     "note_2": {"key": "2", "modifiers": []},
     "accidental_1": {"key": "F1", "modifiers": []},
-    "octave_down": {"key": "9", "modifiers": []}
+    "octave_down": {"key": "9", "modifiers": []},
+    "octave_toggle": {"key": "9", "modifiers": []},
+    "stop_playing": {"key": "0", "modifiers": []}
   }
 }
 ```
@@ -465,7 +476,7 @@ py -3 spike/send_keys_spike.py --allow-any-window --countdown 5 --keys "1 2 3 4 
 - 点击键位按钮后进入捕获状态，窗口标题下方显示当前等待的功能。
 - 按 `Esc` 取消修改，原键位不变。
 - 按住 `Ctrl`、`Alt` 或 `Shift` 再按主键，可以录入组合键。
-- 同一组合键已分配给其他功能时拒绝绑定，避免发送时歧义。
+- 同一组合键已分配给其他功能时拒绝绑定；标准八度组和长笛八度组之间是例外，可以共用 `9`/`0`。
 - 保存按钮在有错误级冲突时禁用；警告级提示不阻止保存。
 - 存在未保存修改时关闭窗口会询问是否保存。
 

@@ -225,7 +225,10 @@ class KeybindEditorWindow(QMainWindow):
         right_column.addWidget(self._build_group("变化音", FUNCTION_GROUPS[1][1]))
         right_column.addWidget(self._build_group("八度", FUNCTION_GROUPS[2][1]))
 
-        hint = QLabel("提示：Esc 取消；同一键位不能绑定到多个功能。")
+        hint = QLabel(
+            "标准乐器使用降/升八度；长笛使用八度切换和停止演奏。\n"
+            "标准与长笛八度组之间可以共用键位；其他功能不可重复。"
+        )
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         right_column.addWidget(hint)
@@ -650,7 +653,9 @@ class KeybindEditorWindow(QMainWindow):
             return True
 
         function = FUNCTION_BY_ID[self.capturing]  # type: ignore[index]
-        owner = self.bindings.find_owner(chord, exclude=function.function_id)
+        owner = self.bindings.find_conflicting_owner(
+            chord, function.function_id
+        )
         if owner is not None:
             owner_label = FUNCTION_BY_ID[owner].label
             self._set_message(

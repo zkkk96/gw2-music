@@ -126,6 +126,10 @@ class OptionsPanel(QGroupBox):
         self.single_octave_check = QCheckBox("单八度")
         self.octave_reset_check = QCheckBox("播放前重置八度")
         self.octave_reset_check.setChecked(True)
+        self.octave_reset_check.setToolTip(
+            "标准乐器会发送降八度重置；长笛使用 9 切换八度，"
+            "请在播放前重新装备长笛。"
+        )
         self.allow_any_check = QCheckBox("允许非游戏窗口")
         self.allow_any_check.setToolTip("测试用：按键会发送到当前前台窗口。")
         self.hotkeys_check = QCheckBox("全局热键")

@@ -150,6 +150,16 @@ class KeybindEditorQtTests(unittest.TestCase):
         self.assertEqual(self.window.capturing, "note_1")
         self.assertIn("已被", self.window.message_label.text())
 
+    def test_octave_modes_can_share_key(self) -> None:
+        """标准八度和长笛八度可以共用同一个键。"""
+        self.window._begin_capture("octave_toggle")
+        self.window._handle_capture_key(
+            FakeKeyEvent(Qt.Key.Key_9, native_vk=0x39, text="9")
+        )
+
+        self.assertEqual(self.window.bindings.get("octave_toggle"), KeyChord("9"))
+        self.assertIsNone(self.window.capturing)
+
     def test_escape_cancels_capture(self) -> None:
         """Esc 应取消捕获且不修改键位。"""
         self.window._begin_capture("note_2")

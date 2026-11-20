@@ -69,7 +69,9 @@
       "supports_sustain": true,
       "note_interval_ms": 0,
       "layout": "flute",
-      "description": "根音 E4，两个八度，单音且需要持续按键，当前按短音处理。"
+      "octave_mode": "toggle",
+      "has_stop_key": true,
+      "description": "根音 E4，两个八度；9 键切换八度，0 键停止演奏，单音且需要持续按键。"
     },
     {
       "id": "e_major_horn",

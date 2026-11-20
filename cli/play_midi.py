@@ -195,7 +195,11 @@ def _build_plan(
                 f"已从 {args.min_interval_ms} ms 调整。"
             )
         settings = PipelineSettings(
-            initial_octave=0 if args.octave_reset else profile.start_octave,
+            initial_octave=(
+                profile.start_octave
+                if profile.octave_mode == "toggle"
+                else (0 if args.octave_reset else profile.start_octave)
+            ),
             arrange=ArrangeSettings(
                 transpose_semitones=args.transpose,
                 auto_transpose=args.auto_transpose,

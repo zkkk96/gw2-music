@@ -34,6 +34,8 @@ class DefaultsTests(unittest.TestCase):
         self.assertEqual(bindings.get("accidental_1"), KeyChord("F1"))
         self.assertEqual(bindings.get("octave_down"), KeyChord("9"))
         self.assertEqual(bindings.get("octave_up"), KeyChord("0"))
+        self.assertEqual(bindings.get("octave_toggle"), KeyChord("9"))
+        self.assertEqual(bindings.get("stop_playing"), KeyChord("0"))
 
     def test_defaults_have_no_errors(self) -> None:
         """默认键位不应有错误。"""
@@ -66,6 +68,55 @@ class MutationTests(unittest.TestCase):
         self.assertEqual(bindings.find_owner(KeyChord("3")), "note_3")
         self.assertIsNone(bindings.find_owner(KeyChord("3"), exclude="note_3"))
         self.assertIsNone(bindings.find_owner(KeyChord("F10")))
+
+    def test_octave_modes_may_share_keys(self) -> None:
+        """标准八度和长笛八度组之间允许共用键位。"""
+        bindings = KeyBindings.defaults()
+        self.assertEqual(bindings.get("octave_down"), KeyChord("9"))
+        self.assertEqual(bindings.get("octave_toggle"), KeyChord("9"))
+        self.assertEqual(bindings.get("octave_up"), KeyChord("0"))
+        self.assertEqual(bindings.get("stop_playing"), KeyChord("0"))
+        self.assertFalse(has_errors(bindings.validate()))
+        self.assertIsNone(
+            bindings.find_conflicting_owner(KeyChord("9"), "octave_toggle")
+        )
+        self.assertIsNone(
+            bindings.find_conflicting_owner(KeyChord("9"), "octave_down")
+        )
+        self.assertIsNone(
+            bindings.find_conflicting_owner(KeyChord("0"), "stop_playing")
+        )
+        self.assertIsNone(
+            bindings.find_conflicting_owner(KeyChord("0"), "octave_up")
+        )
+
+    def test_same_mode_duplicate_is_error(self) -> None:
+        """同一八度模式组内部不允许重复。"""
+        bindings = KeyBindings.defaults()
+        bindings.set_binding("octave_up", KeyChord("9"))
+        self.assertTrue(has_errors(bindings.validate()))
+        self.assertEqual(
+            bindings.find_conflicting_owner(KeyChord("9"), "octave_up"),
+            "octave_down",
+        )
+
+        bindings = KeyBindings.defaults()
+        bindings.set_binding("stop_playing", KeyChord("9"))
+        self.assertTrue(has_errors(bindings.validate()))
+        self.assertEqual(
+            bindings.find_conflicting_owner(KeyChord("9"), "stop_playing"),
+            "octave_toggle",
+        )
+
+    def test_note_cannot_share_octave_key(self) -> None:
+        """普通功能不能和八度键共用键位。"""
+        bindings = KeyBindings.defaults()
+        bindings.set_binding("note_1", KeyChord("9"))
+        self.assertTrue(has_errors(bindings.validate()))
+        self.assertEqual(
+            bindings.find_conflicting_owner(KeyChord("9"), "note_1"),
+            "octave_down",
+        )
 
     def test_conflict_is_reported_as_error(self) -> None:
         """重复键位应被校验为错误。"""

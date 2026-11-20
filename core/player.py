@@ -214,6 +214,8 @@ class Player:
                 self._backend.release_all()
             except Exception as exc:  # noqa: BLE001
                 self._report.errors.append(f"释放按键失败: {exc}")
+            if self._report.played > 0:
+                self._send_stop_key()
             self._report.stopped = self._stop_event.is_set()
             self._report.paused_count = self._pause_count
             self._report.elapsed = time.perf_counter() - started_at
@@ -258,6 +260,15 @@ class Player:
         Returns:
             未被停止时返回 True。
         """
+        if self._profile.octave_mode == "toggle":
+            self._current_octave = self._profile.start_octave
+            self._log(
+                "长笛使用单键切换八度，跳过八度重置；"
+                f"假设当前为八度 {self._current_octave}。"
+                "播放前请重新装备长笛，确保八度状态正确。"
+            )
+            return True
+
         if self._config.reset_octave:
             down_chord = self._chords["octave_down"]
             for _index in range(max(1, self._profile.octave_count)):
@@ -374,6 +385,9 @@ class Player:
         if target == self._current_octave:
             return True
 
+        if self._profile.octave_mode == "toggle":
+            return self._set_octave_toggle(target)
+
         function_id = "octave_up" if target > self._current_octave else "octave_down"
         chord = self._chords[function_id]
         step = 1 if target > self._current_octave else -1
@@ -389,6 +403,44 @@ class Player:
                 return False
         return True
 
+    def _set_octave_toggle(self, target: int) -> bool:
+        """使用单键切换八度（长笛模式）。
+
+        Args:
+            target: 目标八度。
+
+        Returns:
+            未被停止时返回 True。
+        """
+        chord = self._chords["octave_toggle"]
+        steps = abs(target - self._current_octave)
+        for _index in range(steps):
+            if self._stop_event.is_set():
+                return False
+            if self._pause_event.is_set() and not self._handle_pause():
+                return False
+            self._backend.tap(chord, self._config.switch_hold_ms)
+            # 当前只支持两个八度的长笛，单次按键翻转八度。
+            self._current_octave = 1 - self._current_octave
+            if not self._sleep_with_stop(self._config.switch_gap_ms / 1000.0):
+                return False
+        if self._current_octave != target:
+            self._log(f"[警告] 单键八度切换未达到目标八度 {target}")
+            self._current_octave = target
+        return True
+
+    def _send_stop_key(self) -> None:
+        """发送长笛的停止演奏键。"""
+        if not self._profile.has_stop_key:
+            return
+        chord = self._chords.get("stop_playing")
+        if chord is None:
+            return
+        try:
+            self._backend.tap(chord, self._config.switch_hold_ms)
+        except Exception as exc:  # noqa: BLE001 - 收尾阶段不能中断
+            self._report.errors.append(f"发送停止演奏键失败: {exc}")
+
     def _handle_pause(self) -> bool:
         """处理暂停，直到继续或停止。
 
@@ -399,6 +451,7 @@ class Player:
             self._pause_started_at = time.perf_counter()
             self._pause_count += 1
             self._backend.release_all()
+            self._send_stop_key()
             self._log("已暂停。按暂停热键继续，按急停热键停止。")
 
         while self._pause_event.is_set():

@@ -79,6 +79,43 @@ class InstrumentProfileTests(unittest.TestCase):
                 layout="standard",
             )
 
+    def test_toggle_mode_requires_two_octaves(self) -> None:
+        """单键八度切换当前只支持两个八度。"""
+        with self.assertRaises(InstrumentProfileError):
+            InstrumentProfile(
+                instrument_id="bad_toggle",
+                name="测试",
+                root_midi_note=48,
+                octave_count=3,
+                start_octave=0,
+                scale_offsets=(0, 2, 4, 5, 7, 9, 11, 12),
+                accidentals=False,
+                mono=True,
+                supports_sustain=True,
+                note_interval_ms=0,
+                layout="flute",
+                octave_mode="toggle",
+                has_stop_key=True,
+            )
+
+    def test_rejects_unknown_octave_mode(self) -> None:
+        """未知八度模式应被拒绝。"""
+        with self.assertRaises(InstrumentProfileError):
+            InstrumentProfile(
+                instrument_id="bad_mode",
+                name="测试",
+                root_midi_note=48,
+                octave_count=2,
+                start_octave=0,
+                scale_offsets=(0, 2, 4, 5, 7, 9, 11, 12),
+                accidentals=False,
+                mono=False,
+                supports_sustain=False,
+                note_interval_ms=0,
+                layout="standard",
+                octave_mode="bogus",
+            )
+
     def test_rejects_bad_start_octave(self) -> None:
         """超出范围的起始八度应被拒绝。"""
         with self.assertRaises(InstrumentProfileError):
@@ -111,6 +148,12 @@ class LoadProfilesTests(unittest.TestCase):
         self.assertEqual(c_major.octave_count, 3)
         self.assertTrue(c_major.accidentals)
         self.assertEqual(c_major.highest_note, 84)
+        flute = profiles["e_major_flute"]
+        self.assertEqual(flute.octave_mode, "toggle")
+        self.assertTrue(flute.has_stop_key)
+        self.assertEqual(flute.start_octave, 0)
+        self.assertEqual(c_major.octave_mode, "separate")
+        self.assertFalse(c_major.has_stop_key)
 
     def test_default_profiles_path(self) -> None:
         """默认配置路径应指向 profiles/instruments.json。"""

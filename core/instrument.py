@@ -47,6 +47,8 @@ class InstrumentProfile:
     note_interval_ms: int
     layout: str
     description: str = ""
+    octave_mode: str = "separate"
+    has_stop_key: bool = False
 
     def __post_init__(self) -> None:
         """校验配置字段。
@@ -97,6 +99,16 @@ class InstrumentProfile:
             raise InstrumentProfileError(
                 f"乐器 {self.instrument_id} 的 layout 不受支持: {self.layout!r}"
             )
+        if self.octave_mode not in {"separate", "toggle"}:
+            raise InstrumentProfileError(
+                f"乐器 {self.instrument_id} 的 octave_mode 不受支持: {self.octave_mode!r}"
+            )
+        if self.octave_mode == "toggle" and self.octave_count != 2:
+            raise InstrumentProfileError(
+                f"乐器 {self.instrument_id} 的 toggle 八度模式当前只支持两个八度"
+            )
+        if not isinstance(self.has_stop_key, bool):
+            raise InstrumentProfileError("has_stop_key 必须是布尔值")
 
     @property
     def lowest_note(self) -> int:
@@ -196,6 +208,8 @@ class InstrumentProfile:
         note_interval_ms = data.get("note_interval_ms", 0)
         layout = data.get("layout", "standard")
         description = data.get("description", "")
+        octave_mode = data.get("octave_mode", "separate")
+        has_stop_key = data.get("has_stop_key", False)
 
         if not isinstance(accidentals, bool):
             raise InstrumentProfileError("accidentals 必须是布尔值")
@@ -209,6 +223,10 @@ class InstrumentProfile:
             raise InstrumentProfileError("layout 必须是字符串")
         if not isinstance(description, str):
             raise InstrumentProfileError("description 必须是字符串")
+        if not isinstance(octave_mode, str):
+            raise InstrumentProfileError("octave_mode 必须是字符串")
+        if not isinstance(has_stop_key, bool):
+            raise InstrumentProfileError("has_stop_key 必须是布尔值")
 
         return cls(
             instrument_id=profile_id,
@@ -223,6 +241,8 @@ class InstrumentProfile:
             note_interval_ms=note_interval_ms,
             layout=layout,
             description=description,
+            octave_mode=octave_mode,
+            has_stop_key=has_stop_key,
         )
 
 

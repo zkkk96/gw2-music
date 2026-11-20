@@ -220,6 +220,34 @@ class PlayerTests(unittest.TestCase):
         down_taps = [call for call in self.backend.calls if call == ("tap", "9")]
         self.assertEqual(len(down_taps), self.profile.octave_count)
 
+    def test_flute_octave_toggle_and_stop_key(self) -> None:
+        """长笛应使用单键切换八度，并在结束时发送停止键。"""
+        profile = load_profiles()["e_major_flute"]
+        config = PlayerConfig(
+            countdown_seconds=0,
+            startup_delay_ms=0,
+            switch_hold_ms=5,
+            switch_gap_ms=5,
+            reset_octave=True,
+            allow_any_window=True,
+            verbose=False,
+        )
+        player = Player(self.backend, self.keybinds, profile, config)
+        plan = make_plan(
+            [
+                scheduled(0.0, 0, ("note_1",)),
+                scheduled(0.03, 1, ("note_1",)),
+            ]
+        )
+        report = player.play(plan)
+
+        self.assertEqual(report.played, 2)
+        toggle_index = self.backend.calls.index(("tap", "9"))
+        second_press = self.backend.calls.index(("press", "1"), toggle_index)
+        self.assertLess(toggle_index, second_press)
+        self.assertEqual(self.backend.calls[-1], ("tap", "0"))
+        self.assertEqual(report.errors, [])
+
     def test_stop_during_countdown(self) -> None:
         """倒计时期间急停应尽快结束。"""
         config = PlayerConfig(

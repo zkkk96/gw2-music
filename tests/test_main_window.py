@@ -262,6 +262,20 @@ class MainWindowTests(unittest.TestCase):
         self.assertTrue(self.window._play_button.isEnabled())
         self.assertIn("ABC Song", self.window._log_panel.view.toPlainText())
 
+    def test_flute_request_uses_start_octave(self) -> None:
+        """长笛没有独立降八度键，映射应从乐器默认八度开始。"""
+        index = self.window._instrument_combo.findData("e_major_flute")
+        self.window._instrument_combo.setCurrentIndex(index)
+        self.window._add_playlist_paths([self.midi_path])
+        self.app.processEvents()
+
+        request = self.window._build_playback_request()
+        self.assertEqual(request.profile.octave_mode, "toggle")
+        self.assertEqual(
+            request.pipeline_settings.initial_octave,
+            request.profile.start_octave,
+        )
+
     def test_local_preview(self) -> None:
         """本地试听应把当前曲谱交给试听播放器，不发送按键。"""
         self.window._add_playlist_paths([self.midi_path])

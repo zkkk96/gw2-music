@@ -198,7 +198,7 @@ class KeybindEditorApp:
     def _configure_window(self) -> None:
         """设置窗口标题、尺寸与主题。"""
         self.root.title("GW2 Music - 键位设置")
-        self.root.geometry("980x700")
+        self.root.geometry("980x780")
         self.root.minsize(900, 620)
         try:
             ttk.Style().theme_use("vista")
@@ -259,7 +259,7 @@ class KeybindEditorApp:
             help_frame,
             text="1. 先在游戏设置中确认乐器按键。\n"
             "2. 点击对应键位按钮，按下游戏中使用的键。\n"
-            "3. Esc 取消；重复键位会被拒绝。\n"
+            "3. Esc 取消；标准/长笛八度组之外不可重复。\n"
             "4. 保存后运行以下命令测试：\n"
             "   py -3 spike/send_profile_spike.py --functions notes",
             justify=tk.LEFT,
@@ -575,7 +575,9 @@ class KeybindEditorApp:
             return "break"
 
         function = FUNCTION_BY_ID[self.capturing]
-        owner = self.bindings.find_owner(chord, exclude=function.function_id)
+        owner = self.bindings.find_conflicting_owner(
+            chord, function.function_id
+        )
         if owner is not None:
             owner_label = FUNCTION_BY_ID[owner].label
             self._set_message(

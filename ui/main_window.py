@@ -419,6 +419,10 @@ class MainWindow(QMainWindow):
             flags.append("单音")
         if profile.supports_sustain:
             flags.append("持续音")
+        if profile.octave_mode == "toggle":
+            flags.append("单键八度")
+        if profile.has_stop_key:
+            flags.append("带停止键")
         if profile.note_interval_ms:
             flags.append(f"建议间隔 {profile.note_interval_ms} ms")
         text = (
@@ -727,7 +731,13 @@ class MainWindow(QMainWindow):
             track=self._current_track(),
             include_drums=False,
             initial_octave=(
-                0 if self._octave_reset_check.isChecked() else profile.start_octave
+                profile.start_octave
+                if profile.octave_mode == "toggle"
+                else (
+                    0
+                    if self._octave_reset_check.isChecked()
+                    else profile.start_octave
+                )
             ),
             arrange=arrange,
             split_gap_ms=100,
