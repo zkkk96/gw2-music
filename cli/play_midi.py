@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -24,7 +25,12 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 try:
-    from core.adapt_analysis import analyze_adaptation, format_report
+    from core.adapt_analysis import (
+        analyze_adaptation,
+        analyze_tracks,
+        format_report,
+        format_track_report,
+    )
     from core.arranger import ArrangeError, ArrangeSettings, ArrangeResult
     from core.instrument import (
         InstrumentProfile,
@@ -43,6 +49,7 @@ try:
     from core.mapper import MapperError, MappingResult
     from core.errors import SongLoadError
     from core.midi_parser import ParsedMidi
+    from core.models import NoteEvent
     from core.pipeline import PipelineSettings, build_from_parsed
     from core.song_loader import load_song
     from core.playback import (
@@ -85,6 +92,11 @@ def build_argument_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="分析该曲在当前乐器上各移调方案的可演奏程度，不播放",
     )
+    parser.add_argument(
+        "--recommend-tracks",
+        action="store_true",
+        help="逐条轨道分析并推荐最适合演奏的轨道，不播放",
+    )
     parser.add_argument("--track", type=int, default=None, help="只解析指定轨道，从 0 开始")
     parser.add_argument("--include-drums", action="store_true", help="保留通道 9 的鼓音符")
     parser.add_argument(
@@ -112,6 +124,11 @@ def build_argument_parser() -> argparse.ArgumentParser:
         "--chord-window-ms", type=int, default=20, help="和弦合并时间窗，默认 20ms"
     )
     parser.add_argument("--max-polyphony", type=int, default=5, help="单和弦最大复音数")
+    parser.add_argument(
+        "--melody",
+        action="store_true",
+        help="旋律提取：合并轨道后每个时刻只保留最高音，适合单音乐器",
+    )
     parser.add_argument("--tempo", type=float, default=1.0, help="速度倍率，2.0 为两倍速")
     parser.add_argument("--min-interval-ms", type=int, default=60, help="最小音符间隔")
     parser.add_argument("--hold-ms", type=int, default=40, help="每个音符按住时长")
@@ -221,6 +238,7 @@ def _build_plan(
                 chord_window_ms=args.chord_window_ms,
                 max_polyphony=args.max_polyphony,
                 single_octave=args.single_octave,
+                melody_only=args.melody,
             ),
             split_gap_ms=args.split_gap_ms,
             mono_gap_ms=args.mono_gap_ms,
@@ -393,7 +411,12 @@ def _print_dry_run(
     print("干跑预览（不会发送按键）：")
     if args.octave_reset:
         down_key = keybinds.get("octave_down").display
-        print(f"  八度重置：{down_key} x {profile.octave_count}")
+        reset_taps = (
+            profile.reset_taps
+            if profile.reset_taps is not None
+            else profile.octave_count
+        )
+        print(f"  八度重置：{down_key} x {reset_taps}")
         current_octave = 0
     else:
         current_octave = profile.start_octave
@@ -636,9 +659,41 @@ def main(argv: list[str] | None = None) -> int:
         _print_tracks(parsed)
         return 0
 
+    if args.recommend_tracks:
+        track_inputs: list[tuple[int, str, Sequence[NoteEvent]]] = []
+        for info in parsed.tracks:
+            if info.note_count <= 0:
+                continue
+            try:
+                track_parsed = load_song(
+                    args.midi_file,
+                    track=info.index,
+                    include_drums=args.include_drums,
+                    allow_empty=True,
+                )
+            except SongLoadError as exc:
+                print(
+                    f"[提示] 轨道 {info.index} 解析失败: {exc}",
+                    file=sys.stderr,
+                )
+                continue
+            track_inputs.append((info.index, info.name, track_parsed.notes))
+        results = analyze_tracks(
+            track_inputs,
+            profile,
+            melody_only=args.melody,
+        )
+        print()
+        print(format_track_report(results, profile.name))
+        return 0
+
     if args.analyze:
         try:
-            report = analyze_adaptation(parsed.notes, profile)
+            report = analyze_adaptation(
+                parsed.notes,
+                profile,
+                melody_only=args.melody,
+            )
         except ValueError as exc:
             print(f"错误: {exc}", file=sys.stderr)
             return 1

@@ -84,6 +84,9 @@ class WindowSettings:
         options.single_octave_check.setChecked(
             self._read_bool("options/single_octave", False)
         )
+        options.melody_check.setChecked(
+            self._read_bool("options/melody", False)
+        )
         options.octave_reset_check.setChecked(
             self._read_bool("options/octave_reset", True)
         )
@@ -150,6 +153,9 @@ class WindowSettings:
         self._settings.setValue("options/fold", options.fold_check.isChecked())
         self._settings.setValue(
             "options/single_octave", options.single_octave_check.isChecked()
+        )
+        self._settings.setValue(
+            "options/melody", options.melody_check.isChecked()
         )
         self._settings.setValue(
             "options/octave_reset", options.octave_reset_check.isChecked()

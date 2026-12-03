@@ -31,6 +31,7 @@ class ArrangeSettings:
     chord_window_ms: int = 20
     max_polyphony: int = 5
     single_octave: bool = False
+    melody_only: bool = False
 
     def __post_init__(self) -> None:
         """校验参数范围。
@@ -165,14 +166,17 @@ def _quantize_time(seconds: float, quantize_ms: int) -> float:
 def _limit_group_polyphony(
     pitches_with_velocity: list[tuple[int, int]],
     max_polyphony: int,
+    melody_only: bool = False,
 ) -> tuple[tuple[int, ...], int]:
     """去重并限制单个和弦的复音数量。
 
     保留力度最高的音符；力度相同时优先保留高音，便于保留旋律。
+    旋律提取模式下只保留音高最高的音，其余计入裁剪数。
 
     Args:
         pitches_with_velocity: ``(音高, 力度)`` 列表。
         max_polyphony: 最大复音数。
+        melody_only: 是否只保留最高音作为旋律。
 
     Returns:
         ``(排序后的音高元组, 被裁掉的音符数)``。
@@ -182,6 +186,10 @@ def _limit_group_polyphony(
         by_pitch[pitch] = max(by_pitch.get(pitch, 0), velocity)
 
     items = list(by_pitch.items())
+    if melody_only and len(items) > 1:
+        # 旋律通常位于最高声部，只保留最高音。
+        return (max(by_pitch),), len(items) - 1
+
     trimmed = max(0, len(items) - max_polyphony)
     if trimmed:
         items.sort(key=lambda item: (-item[1], -item[0]))
@@ -228,7 +236,11 @@ def _group_notes(
     groups: list[NoteGroup] = []
     total_trimmed = 0
     for time, items in raw_groups:
-        pitches, trimmed = _limit_group_polyphony(items, settings.max_polyphony)
+        pitches, trimmed = _limit_group_polyphony(
+            items,
+            settings.max_polyphony,
+            settings.melody_only,
+        )
         total_trimmed += trimmed
         if pitches:
             groups.append(NoteGroup(time=round(time, 6), pitches=pitches))
@@ -315,10 +327,15 @@ def arrange_notes(
     if dropped_count:
         warnings.append(f"{dropped_count} 个音符超出音域且无法折返，已丢弃")
     if polyphony_trimmed:
-        warnings.append(
-            f"{polyphony_trimmed} 个和弦音符超过复音上限 "
-            f"{effective_settings.max_polyphony}，已保留力度较高的音符"
-        )
+        if effective_settings.melody_only:
+            warnings.append(
+                f"旋律提取丢弃了 {polyphony_trimmed} 个同时发声的非最高音"
+            )
+        else:
+            warnings.append(
+                f"{polyphony_trimmed} 个和弦音符超过复音上限 "
+                f"{effective_settings.max_polyphony}，已保留力度较高的音符"
+            )
 
     return ArrangeResult(
         groups=groups,

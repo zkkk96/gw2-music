@@ -139,6 +139,30 @@ class ArrangeTests(unittest.TestCase):
         self.assertEqual(result.groups[0].pitches, (60,))
         self.assertEqual(result.polyphony_trimmed, 0)
 
+    def test_melody_only_keeps_highest_note(self) -> None:
+        """旋律提取应只保留同时发声的最高音。"""
+        notes = [note(0.0, 60), note(0.0, 64), note(0.0, 67)]
+        result = arrange_notes(
+            notes,
+            self.profile,
+            ArrangeSettings(melody_only=True),
+        )
+        self.assertEqual(len(result.groups), 1)
+        self.assertEqual(result.groups[0].pitches, (67,))
+        self.assertEqual(result.polyphony_trimmed, 2)
+        self.assertTrue(any("旋律提取" in warning for warning in result.warnings))
+
+    def test_melody_only_keeps_sequential_notes(self) -> None:
+        """旋律提取不应丢弃时间上错开的音。"""
+        notes = [note(0.0, 60), note(0.5, 64), note(1.0, 67)]
+        result = arrange_notes(
+            notes,
+            self.profile,
+            ArrangeSettings(melody_only=True),
+        )
+        self.assertEqual(len(result.groups), 3)
+        self.assertEqual(result.polyphony_trimmed, 0)
+
     def test_single_octave_chooses_best_window(self) -> None:
         """单八度模式应选择容纳音符最多的窗口。"""
         result = arrange_notes(

@@ -124,11 +124,15 @@ class OptionsPanel(QGroupBox):
         self.fold_check = QCheckBox("音域折返")
         self.fold_check.setChecked(True)
         self.single_octave_check = QCheckBox("单八度")
+        self.melody_check = QCheckBox("只保留旋律")
+        self.melody_check.setToolTip(
+            "合并多轨后每个时刻只保留最高音，适合钢琴等单音层乐器。"
+        )
         self.octave_reset_check = QCheckBox("播放前重置八度")
         self.octave_reset_check.setChecked(True)
         self.octave_reset_check.setToolTip(
-            "标准乐器会发送降八度重置；长笛使用 9 切换八度，"
-            "请在播放前重新装备长笛。"
+            "标准乐器会按配置次数发送降八度重置，分层乐器会多按一次进入音阶层；"
+            "长笛使用 9 切换八度，请在播放前重新装备长笛。"
         )
         self.allow_any_check = QCheckBox("允许非游戏窗口")
         self.allow_any_check.setToolTip("测试用：按键会发送到当前前台窗口。")
@@ -140,6 +144,7 @@ class OptionsPanel(QGroupBox):
             self.auto_transpose_check,
             self.fold_check,
             self.single_octave_check,
+            self.melody_check,
             self.octave_reset_check,
             self.allow_any_check,
             self.hotkeys_check,

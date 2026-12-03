@@ -79,6 +79,42 @@ class InstrumentProfileTests(unittest.TestCase):
                 layout="standard",
             )
 
+    def test_accepts_reset_taps(self) -> None:
+        """分层乐器可以用 reset_taps 指定重置按键次数。"""
+        profile = InstrumentProfile(
+            instrument_id="piano",
+            name="测试钢琴",
+            root_midi_note=48,
+            octave_count=3,
+            start_octave=0,
+            scale_offsets=(0, 2, 4, 5, 7, 9, 11, 12),
+            accidentals=True,
+            mono=False,
+            supports_sustain=False,
+            note_interval_ms=0,
+            layout="standard",
+            reset_taps=4,
+        )
+        self.assertEqual(profile.reset_taps, 4)
+
+    def test_rejects_bad_reset_taps(self) -> None:
+        """reset_taps 小于 1 应报错。"""
+        with self.assertRaises(InstrumentProfileError):
+            InstrumentProfile(
+                instrument_id="piano",
+                name="测试钢琴",
+                root_midi_note=48,
+                octave_count=3,
+                start_octave=0,
+                scale_offsets=(0, 2, 4, 5, 7, 9, 11, 12),
+                accidentals=True,
+                mono=False,
+                supports_sustain=False,
+                note_interval_ms=0,
+                layout="standard",
+                reset_taps=0,
+            )
+
     def test_toggle_mode_requires_two_octaves(self) -> None:
         """单键八度切换当前只支持两个八度。"""
         with self.assertRaises(InstrumentProfileError):
@@ -138,11 +174,15 @@ class LoadProfilesTests(unittest.TestCase):
     """配置文件读取测试。"""
 
     def test_load_default_profiles(self) -> None:
-        """默认配置应包含八件乐器。"""
+        """默认配置应包含九件乐器。"""
         profiles = load_profiles()
-        self.assertEqual(len(profiles), 8)
+        self.assertEqual(len(profiles), 9)
         self.assertIn("c_major", profiles)
         self.assertIn("e_major_flute", profiles)
+        self.assertIn("gw2_piano", profiles)
+        piano = profiles["gw2_piano"]
+        self.assertEqual(piano.reset_taps, 4)
+        self.assertEqual(piano.start_octave, 0)
         c_major = profiles["c_major"]
         self.assertEqual(c_major.root_midi_note, 48)
         self.assertEqual(c_major.octave_count, 3)

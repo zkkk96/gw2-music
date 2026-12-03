@@ -12,8 +12,10 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from core.adapt_analysis import (  # noqa: E402
     analyze_adaptation,
+    analyze_tracks,
     detect_key,
     format_report,
+    format_track_report,
 )
 from core.instrument import load_profiles  # noqa: E402
 from core.models import NoteEvent  # noqa: E402
@@ -106,6 +108,65 @@ class AdaptAnalysisTests(unittest.TestCase):
             and "移调" not in line
         ]
         self.assertEqual(len(ranked_lines), 3)
+
+
+class TrackRecommendationTests(unittest.TestCase):
+    """轨道推荐测试。"""
+
+    def setUp(self) -> None:
+        """载入乐器配置。"""
+        profiles = load_profiles()
+        self.flute = profiles["e_major_flute"]
+        self.piano = profiles["gw2_piano"]
+
+    def test_prefers_single_note_track(self) -> None:
+        """单旋律轨应排在和弦伴奏轨前面。"""
+        melody = make_notes([69, 71, 72, 74, 76, 77, 79, 76, 72, 69])
+        accompaniment = make_notes(
+            [60, 64, 67, 60, 64, 67, 60, 64, 67, 60]
+        )
+        # 伴奏轨每三个音同时发声
+        accompaniment = [
+            NoteEvent(
+                time=(index // 3) * 0.5,
+                duration=0.5,
+                pitch=note.pitch,
+                velocity=100,
+                channel=0,
+                track=1,
+            )
+            for index, note in enumerate(accompaniment)
+        ]
+        results = analyze_tracks(
+            [
+                (0, "伴奏", accompaniment),
+                (1, "旋律", melody),
+            ],
+            self.piano,
+        )
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0].index, 1)
+        self.assertEqual(results[0].chord_groups, 0)
+        self.assertGreater(results[1].chord_groups, 0)
+
+    def test_skips_empty_track(self) -> None:
+        """没有音符的轨道应被跳过。"""
+        results = analyze_tracks(
+            [(0, "空轨", []), (1, "旋律", make_notes([69, 71, 72]))],
+            self.flute,
+        )
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].index, 1)
+
+    def test_format_track_report(self) -> None:
+        """轨道推荐文本应包含建议行。"""
+        results = analyze_tracks(
+            [(0, "旋律", make_notes([69, 71, 72, 74]))],
+            self.piano,
+        )
+        text = format_track_report(results, self.piano.name)
+        self.assertIn("轨道推荐", text)
+        self.assertIn("建议：轨道 [0]", text)
 
 
 if __name__ == "__main__":

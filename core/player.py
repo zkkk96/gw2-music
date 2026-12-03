@@ -292,7 +292,12 @@ class Player:
 
         if self._config.reset_octave:
             down_chord = self._chords["octave_down"]
-            for _index in range(max(1, self._profile.octave_count)):
+            reset_taps = (
+                self._profile.reset_taps
+                if self._profile.reset_taps is not None
+                else self._profile.octave_count
+            )
+            for _index in range(max(1, reset_taps)):
                 if self._stop_event.is_set():
                     return False
                 self._backend.tap(down_chord, self._config.switch_hold_ms)

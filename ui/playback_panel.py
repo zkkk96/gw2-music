@@ -27,6 +27,7 @@ class PlaybackPanel(QWidget):
     preview_clicked = Signal()
     preview_stop_clicked = Signal()
     analyze_clicked = Signal()
+    recommend_clicked = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """初始化面板。
@@ -69,6 +70,14 @@ class PlaybackPanel(QWidget):
         )
         self.track_combo.setEnabled(False)
         track_row.addWidget(self.track_combo, 1)
+        self.recommend_button = QPushButton("推荐轨道")
+        self.recommend_button.setObjectName("transportButton")
+        self.recommend_button.setToolTip(
+            "逐条轨道分析，推荐最适合当前乐器演奏的轨道"
+        )
+        self.recommend_button.setEnabled(False)
+        self.recommend_button.clicked.connect(self.recommend_clicked.emit)
+        track_row.addWidget(self.recommend_button)
         inner.addLayout(track_row)
         return group
 
@@ -240,6 +249,7 @@ class PlaybackPanel(QWidget):
         self.pause_button.setEnabled(active)
         self.stop_button.setEnabled(active)
         self.analyze_button.setEnabled(not active and playable)
+        self.recommend_button.setEnabled(not active and playable)
         self.track_combo.setEnabled(
             not active and self.track_combo.count() > 0
         )

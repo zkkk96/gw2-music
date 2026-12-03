@@ -16,6 +16,21 @@
       "description": "根音 C3，三个八度，F1-F5 可演奏变化音。"
     },
     {
+      "id": "gw2_piano",
+      "name": "钢琴（大/小和弦 + 三音阶层）",
+      "root_midi_note": 48,
+      "octave_count": 3,
+      "start_octave": 0,
+      "scale_offsets": [0, 2, 4, 5, 7, 9, 11, 12],
+      "accidentals": true,
+      "mono": false,
+      "supports_sustain": false,
+      "note_interval_ms": 0,
+      "layout": "standard",
+      "reset_taps": 4,
+      "description": "默认处于大和弦层；播放前连按 4 次降八度(9)进入最低音阶层，之后 9 降层、0 升层，三层音阶对应八度 0-2。"
+    },
+    {
       "id": "c_major_bass",
       "name": "低音吉他（C 大调）",
       "root_midi_note": 36,

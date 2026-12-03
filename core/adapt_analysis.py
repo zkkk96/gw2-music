@@ -64,6 +64,44 @@ class DroppedPitch:
 
 
 @dataclass(frozen=True)
+class TrackAnalysis:
+    """单条轨道的适配评分。"""
+
+    index: int
+    name: str
+    note_count: int
+    detected_key: str
+    suggested: ShiftAnalysis
+    chord_groups: int
+    melody_only: bool
+
+    @property
+    def score(self) -> tuple[int, int, int, int, int, int]:
+        """推荐评分：丢音、折返、和弦、切换越少越好。
+
+        Returns:
+            可比较的元组。
+        """
+        return (
+            -self.suggested.dropped,
+            -self.suggested.folded,
+            -self.chord_groups,
+            -self.suggested.octave_switches,
+            self.note_count,
+            -self.index,
+        )
+
+    @property
+    def verdict(self) -> str:
+        """返回简短结论。"""
+        if self.suggested.dropped > 0:
+            return "丢音"
+        if self.suggested.folded > 0 or self.chord_groups > 0:
+            return "一般"
+        return "适合"
+
+
+@dataclass(frozen=True)
 class AdaptReport:
     """适配分析结果。"""
 
@@ -258,6 +296,7 @@ def analyze_adaptation(
     profile: InstrumentProfile,
     shifts: range | None = None,
     mapper_settings: MapperSettings | None = None,
+    melody_only: bool = False,
 ) -> AdaptReport:
     """分析一首曲子在各移调方案下的可演奏程度。
 
@@ -266,6 +305,7 @@ def analyze_adaptation(
         profile: 目标乐器配置。
         shifts: 要尝试的移调范围；为 None 时使用 -24 到 +24。
         mapper_settings: 映射参数；为 None 时使用默认值。
+        melody_only: 是否按旋律提取处理（每个时刻只保留最高音）。
 
     Returns:
         适配分析结果。
@@ -282,7 +322,11 @@ def analyze_adaptation(
         arranged = arrange_notes(
             notes,
             profile,
-            ArrangeSettings(transpose_semitones=shift, auto_transpose=False),
+            ArrangeSettings(
+                transpose_semitones=shift,
+                auto_transpose=False,
+                melody_only=melody_only,
+            ),
         )
         mapped = map_groups(arranged.groups, profile, settings)
         analyses.append(
@@ -317,6 +361,11 @@ def analyze_adaptation(
     pitches = [note.pitch for note in notes]
     durations = [max(0.05, note.duration) for note in notes]
     warnings: list[str] = []
+    if melody_only and suggested.playable_count < len(notes):
+        warnings.append(
+            f"旋律提取后保留 {suggested.playable_count} 个音，"
+            f"丢弃了 {len(notes) - suggested.playable_count} 个同时发声的伴奏音"
+        )
     if suggested.dropped:
         warnings.append(
             f"推荐方案仍有 {suggested.dropped} 个音无法演奏，"
@@ -387,4 +436,86 @@ def format_report(report: AdaptReport, top: int = 6) -> str:
         lines.append("")
         for warning in report.warnings:
             lines.append(f"提示: {warning}")
+    return "\n".join(lines)
+
+
+def analyze_tracks(
+    tracks: Sequence[tuple[int, str, Sequence[NoteEvent]]],
+    profile: InstrumentProfile,
+    melody_only: bool = False,
+) -> tuple[TrackAnalysis, ...]:
+    """分析多条轨道的适配度并排序。
+
+    Args:
+        tracks: ``(轨道号, 名称, 音符)`` 序列。
+        profile: 目标乐器配置。
+        melody_only: 是否按旋律提取处理。
+
+    Returns:
+        按推荐度从高到低排序的轨道分析；没有可分析轨道时为空元组。
+    """
+    results: list[TrackAnalysis] = []
+    for index, name, notes in tracks:
+        if not notes:
+            continue
+        report = analyze_adaptation(notes, profile, melody_only=melody_only)
+        arranged = arrange_notes(
+            notes,
+            profile,
+            ArrangeSettings(
+                transpose_semitones=report.suggested.shift,
+                auto_transpose=False,
+                melody_only=melody_only,
+            ),
+        )
+        chord_groups = sum(
+            1 for group in arranged.groups if len(group.pitches) > 1
+        )
+        results.append(
+            TrackAnalysis(
+                index=index,
+                name=name,
+                note_count=len(notes),
+                detected_key=report.detected_key,
+                suggested=report.suggested,
+                chord_groups=chord_groups,
+                melody_only=melody_only,
+            )
+        )
+    results.sort(key=lambda item: item.score, reverse=True)
+    return tuple(results)
+
+
+def format_track_report(
+    results: Sequence[TrackAnalysis],
+    profile_name: str,
+) -> str:
+    """把轨道推荐结果格式化为文本。
+
+    Args:
+        results: 已排序的轨道分析。
+        profile_name: 乐器名称。
+
+    Returns:
+        多行文本。
+    """
+    if not results:
+        return "没有可分析的轨道。"
+
+    lines = [f"轨道推荐（{profile_name}）:"]
+    lines.append(
+        "  轨道  名称            音符  移调  丢音  折返  和弦  切换  结论"
+    )
+    for item in results:
+        lines.append(
+            f"  [{item.index:>2}]  {item.name[:14]:<14}  {item.note_count:4d}  "
+            f"{item.suggested.shift:+4d}  {item.suggested.dropped:4d}  "
+            f"{item.suggested.folded:4d}  {item.chord_groups:4d}  "
+            f"{item.suggested.octave_switches:4d}  {item.verdict}"
+        )
+    best = results[0]
+    lines.append(
+        f"建议：轨道 [{best.index}] {best.name}，"
+        f"移调 {best.suggested.shift:+d} 半音"
+    )
     return "\n".join(lines)

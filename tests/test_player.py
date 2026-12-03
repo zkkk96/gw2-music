@@ -248,6 +248,25 @@ class PlayerTests(unittest.TestCase):
         self.assertEqual(self.backend.calls[-1], ("tap", "0"))
         self.assertEqual(report.errors, [])
 
+    def test_piano_resets_with_configured_taps(self) -> None:
+        """分层乐器应按 reset_taps 发送重置按键。"""
+        profile = load_profiles()["gw2_piano"]
+        config = PlayerConfig(
+            countdown_seconds=0,
+            startup_delay_ms=0,
+            switch_hold_ms=5,
+            switch_gap_ms=5,
+            reset_octave=True,
+            allow_any_window=True,
+            verbose=False,
+        )
+        backend = RecordingBackend()
+        player = Player(backend, self.keybinds, profile, config)
+        report = player.play(make_plan([scheduled(0.0, 0, ("note_1",))]))
+        self.assertEqual(report.played, 1)
+        down_taps = [call for call in backend.calls if call == ("tap", "9")]
+        self.assertEqual(len(down_taps), 4)
+
     def test_stop_during_countdown(self) -> None:
         """倒计时期间急停应尽快结束。"""
         config = PlayerConfig(

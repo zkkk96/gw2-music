@@ -49,6 +49,7 @@ class InstrumentProfile:
     description: str = ""
     octave_mode: str = "separate"
     has_stop_key: bool = False
+    reset_taps: int | None = None
 
     def __post_init__(self) -> None:
         """校验配置字段。
@@ -109,6 +110,10 @@ class InstrumentProfile:
             )
         if not isinstance(self.has_stop_key, bool):
             raise InstrumentProfileError("has_stop_key 必须是布尔值")
+        if self.reset_taps is not None and self.reset_taps < 1:
+            raise InstrumentProfileError(
+                f"乐器 {self.instrument_id} 的 reset_taps 必须至少为 1"
+            )
 
     @property
     def lowest_note(self) -> int:
@@ -210,6 +215,7 @@ class InstrumentProfile:
         description = data.get("description", "")
         octave_mode = data.get("octave_mode", "separate")
         has_stop_key = data.get("has_stop_key", False)
+        reset_taps = data.get("reset_taps")
 
         if not isinstance(accidentals, bool):
             raise InstrumentProfileError("accidentals 必须是布尔值")
@@ -227,6 +233,10 @@ class InstrumentProfile:
             raise InstrumentProfileError("octave_mode 必须是字符串")
         if not isinstance(has_stop_key, bool):
             raise InstrumentProfileError("has_stop_key 必须是布尔值")
+        if reset_taps is not None and (
+            isinstance(reset_taps, bool) or not isinstance(reset_taps, int)
+        ):
+            raise InstrumentProfileError("reset_taps 必须是整数或 null")
 
         return cls(
             instrument_id=profile_id,
@@ -243,6 +253,7 @@ class InstrumentProfile:
             description=description,
             octave_mode=octave_mode,
             has_stop_key=has_stop_key,
+            reset_taps=reset_taps,
         )
 
 

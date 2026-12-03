@@ -22,7 +22,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.adapt_analysis import analyze_adaptation, format_report
+from core.adapt_analysis import (
+    analyze_adaptation,
+    analyze_tracks,
+    format_report,
+    format_track_report,
+)
 from core.arranger import ArrangeError, ArrangeSettings
 from core.errors import SongLoadError
 from core.instrument import InstrumentProfile
@@ -234,6 +239,7 @@ class MainWindow(QMainWindow):
         self._auto_transpose_check = self._options.auto_transpose_check
         self._fold_check = self._options.fold_check
         self._single_octave_check = self._options.single_octave_check
+        self._melody_check = self._options.melody_check
         self._octave_reset_check = self._options.octave_reset_check
         self._allow_any_check = self._options.allow_any_check
         self._hotkeys_check = self._options.hotkeys_check
@@ -264,6 +270,7 @@ class MainWindow(QMainWindow):
             self._on_preview_stop_clicked
         )
         self._playback_panel.analyze_clicked.connect(self._on_analyze_clicked)
+        self._playback_panel.recommend_clicked.connect(self._on_recommend_tracks)
 
     # ------------------------------------------------------------------
     # 全局快捷键
@@ -375,7 +382,11 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            report = analyze_adaptation(parsed.notes, profile)
+            report = analyze_adaptation(
+                parsed.notes,
+                profile,
+                melody_only=self._melody_check.isChecked(),
+            )
         except ValueError as exc:
             self._log(f"[错误] 适配分析失败: {exc}")
             return
@@ -390,6 +401,54 @@ class MainWindow(QMainWindow):
                 f"（当前 {current:+d}），并关闭自动移调。"
             )
         self.statusBar().showMessage("适配分析完成，结果见日志")
+
+    def _on_recommend_tracks(self) -> None:
+        """逐条轨道分析并推荐最适合当前乐器的一条。"""
+        if self._session_active:
+            return
+        if self._selected_path is None:
+            self._log("[提示] 请先选择曲谱。")
+            return
+        profile = self._current_profile()
+        try:
+            overview = load_song(self._selected_path, allow_empty=True)
+        except SongLoadError as exc:
+            self._log(f"[错误] 轨道推荐失败: {exc}")
+            return
+
+        track_inputs = []
+        for info in overview.tracks:
+            if info.note_count <= 0:
+                continue
+            try:
+                track_parsed = load_song(
+                    self._selected_path,
+                    track=info.index,
+                    allow_empty=True,
+                )
+            except SongLoadError as exc:
+                self._log(f"[提示] 轨道 {info.index} 解析失败: {exc}")
+                continue
+            track_inputs.append((info.index, info.name, track_parsed.notes))
+
+        if not track_inputs:
+            self._log("[提示] 没有可分析的轨道。")
+            return
+
+        melody_only = self._melody_check.isChecked()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            results = analyze_tracks(
+                track_inputs,
+                profile,
+                melody_only=melody_only,
+            )
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        self._log(f"轨道推荐：{self._selected_path.name}")
+        self._log(format_track_report(results, profile.name))
+        self.statusBar().showMessage("轨道推荐完成，结果见日志")
 
     def _stop_preview(self, silent: bool = False) -> None:
         """停止试听并清理状态。
@@ -761,6 +820,7 @@ class MainWindow(QMainWindow):
             chord_window_ms=20,
             max_polyphony=self._polyphony_spin.value(),
             single_octave=self._single_octave_check.isChecked(),
+            melody_only=self._melody_check.isChecked(),
         )
         playback = PlaybackSettings(
             min_interval_ms=min_interval,
