@@ -14,6 +14,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 
 from core.instrument import InstrumentProfile
+from core.key_log import KeyLogError, KeyLogWriter, LoggingBackend, describe_chord
 from core.keybinds import KeyBindings
 from core.keys import KeyChordError, parse_chord
 from core.pipeline import PipelineResult, PipelineSettings, load_and_build
@@ -38,6 +39,7 @@ class PlaybackRequest:
     enable_hotkeys: bool = True
     pause_hotkey: str = "Ctrl+Alt+F8"
     stop_hotkey: str = "Ctrl+Alt+F10"
+    key_log_path: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,7 @@ class ScaleTestRequest:
     enable_hotkeys: bool = True
     pause_hotkey: str = "Ctrl+Alt+F8"
     stop_hotkey: str = "Ctrl+Alt+F10"
+    key_log_path: Path | None = None
 
 
 class _PlayerWorker(QObject):
@@ -71,6 +74,8 @@ class _PlayerWorker(QObject):
         pause_hotkey: str,
         stop_hotkey: str,
         backend_factory: BackendFactory,
+        key_log_path: Path | None = None,
+        key_log_source: str = "",
     ) -> None:
         """初始化 worker。
 
@@ -82,6 +87,8 @@ class _PlayerWorker(QObject):
             pause_hotkey: 暂停/继续热键。
             stop_hotkey: 急停热键。
             backend_factory: 输入后端工厂，测试时可注入假后端。
+            key_log_path: 按键日志路径；为 None 时不记录。
+            key_log_source: 日志头部中的来源说明（曲谱路径或测试名称）。
         """
         super().__init__()
         self._profile = profile
@@ -91,6 +98,8 @@ class _PlayerWorker(QObject):
         self._pause_hotkey = pause_hotkey
         self._stop_hotkey = stop_hotkey
         self._backend_factory = backend_factory
+        self._key_log_path = key_log_path
+        self._key_log_source = key_log_source
         self._player: Player | None = None
         self._lock = threading.Lock()
         self._stop_requested = False
@@ -135,10 +144,17 @@ class _PlayerWorker(QObject):
             self.finished.emit(PlaybackReport(stopped=True))
             return
 
+        writer = self._open_key_log(plan)
         backend: InputBackend | None = None
         listener: HotkeyListener | None = None
         try:
             backend = self._backend_factory()
+            if writer is not None:
+                backend = LoggingBackend(
+                    backend,
+                    writer,
+                    describe=lambda chord: describe_chord(self._keybinds, chord),
+                )
             player = Player(
                 backend,
                 self._keybinds,
@@ -148,6 +164,7 @@ class _PlayerWorker(QObject):
                     current, total, played
                 ),
                 log_callback=self.log.emit,
+                key_log=writer,
             )
             with self._lock:
                 self._player = player
@@ -170,8 +187,41 @@ class _PlayerWorker(QObject):
                         close()
                     except Exception as exc:  # noqa: BLE001
                         self.log.emit(f"关闭输入后端失败: {exc}")
+            if writer is not None:
+                writer.close()
             with self._lock:
                 self._player = None
+
+    def _open_key_log(self, plan: PlaybackPlan) -> KeyLogWriter | None:
+        """按需打开按键日志。
+
+        Args:
+            plan: 当前演奏时间表。
+
+        Returns:
+            日志写入器；未启用或创建失败时返回 None。
+        """
+        if self._key_log_path is None:
+            return None
+
+        header = [
+            f"来源: {self._key_log_source or '未知'}",
+            f"乐器: {self._profile.name} id={self._profile.instrument_id} "
+            f"root={self._profile.root_midi_note} "
+            f"octaves={self._profile.octave_count} "
+            f"octave_mode={self._profile.octave_mode}",
+            f"时间表: {len(plan.notes)} 个音符，时长 {plan.duration:.3f}s",
+        ]
+        for function, chord in self._keybinds.items():
+            header.append(f"键位 {function.function_id}: {chord.display}")
+
+        try:
+            writer = KeyLogWriter(self._key_log_path, header=header)
+        except KeyLogError as exc:
+            self.log.emit(f"按键日志未启用: {exc}")
+            return None
+        self.log.emit(f"按键日志: {writer.path}")
+        return writer
 
     def _create_hotkey_listener(self, player: Player) -> HotkeyListener | None:
         """创建并启动全局热键监听。
@@ -231,6 +281,8 @@ class PlaybackWorker(_PlayerWorker):
             request.pause_hotkey,
             request.stop_hotkey,
             backend_factory,
+            key_log_path=request.key_log_path,
+            key_log_source=str(request.midi_path),
         )
         self._request = request
 
@@ -274,6 +326,8 @@ class ScaleTestWorker(_PlayerWorker):
             request.pause_hotkey,
             request.stop_hotkey,
             backend_factory,
+            key_log_path=request.key_log_path,
+            key_log_source="音阶测试",
         )
         self._request = request
 

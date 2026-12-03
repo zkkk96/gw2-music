@@ -26,6 +26,7 @@ class PlaybackPanel(QWidget):
     stop_clicked = Signal()
     preview_clicked = Signal()
     preview_stop_clicked = Signal()
+    analyze_clicked = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """初始化面板。
@@ -101,6 +102,13 @@ class PlaybackPanel(QWidget):
         self.preview_stop_button = QPushButton("停止试听")
         self.preview_stop_button.setEnabled(False)
         self.preview_stop_button.clicked.connect(self.preview_stop_clicked.emit)
+        self.analyze_button = QPushButton("适配分析")
+        self.analyze_button.setObjectName("transportButton")
+        self.analyze_button.setToolTip(
+            "分析当前曲谱在各种移调下的可演奏程度，结果写入日志"
+        )
+        self.analyze_button.setEnabled(False)
+        self.analyze_button.clicked.connect(self.analyze_clicked.emit)
         self.time_label = QLabel("00:00 / 00:00")
         self.time_label.setObjectName("muted")
 
@@ -109,6 +117,7 @@ class PlaybackPanel(QWidget):
         row.addWidget(self.stop_button)
         row.addWidget(self.preview_button)
         row.addWidget(self.preview_stop_button)
+        row.addWidget(self.analyze_button)
         row.addStretch(1)
         row.addWidget(self.time_label)
         inner.addLayout(row)
@@ -230,6 +239,7 @@ class PlaybackPanel(QWidget):
         self.play_button.setEnabled(not active and playable and keybind_ok)
         self.pause_button.setEnabled(active)
         self.stop_button.setEnabled(active)
+        self.analyze_button.setEnabled(not active and playable)
         self.track_combo.setEnabled(
             not active and self.track_combo.count() > 0
         )

@@ -115,8 +115,9 @@ class CliDryRunTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, stderr)
         self.assertIn("干跑预览", stdout)
-        # 八度重置后 C4 优先用八度 0 的 note_8 表示。
-        self.assertIn("八度 0 | 音阶 8", stdout)
+        # C4 是八度边界音，会跟随下一个音选八度 1 的 note_1，
+        # 让整段旋律保持同一八度。
+        self.assertIn("八度 1 | 音阶 1", stdout)
         self.assertIn("八度", stdout)
 
     def test_abc_dry_run(self) -> None:

@@ -19,6 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from core.instrument import InstrumentProfile
+from core.key_log import KeyLogError, KeyLogWriter
 from core.keybinds import FUNCTIONS, KeyBindings
 from core.playback import PlaybackPlan, ScheduledNote
 from input.backend import InputBackend
@@ -87,6 +88,7 @@ class Player:
         config: PlayerConfig | None = None,
         progress_callback: ProgressCallback | None = None,
         log_callback: LogCallback | None = None,
+        key_log: KeyLogWriter | None = None,
     ) -> None:
         """初始化播放器。
 
@@ -97,6 +99,7 @@ class Player:
             config: 播放参数。
             progress_callback: 每个音符后的进度回调。
             log_callback: 日志回调；提供时替代控制台输出。
+            key_log: 按键级日志写入器；为 None 时不记录。
 
         Raises:
             PlayerError: 键位配置缺少功能。
@@ -116,6 +119,7 @@ class Player:
         self._report = PlaybackReport()
         self._progress_callback = progress_callback
         self._log_callback = log_callback
+        self._key_log = key_log
         self._plan_duration = 0.0
 
         try:
@@ -202,6 +206,13 @@ class Player:
 
             timeline_start = time.perf_counter()
             self._plan_duration = plan.duration
+            self._trace(
+                "PLAY_START",
+                f"notes={len(plan.notes)} duration={plan.duration:.3f}s "
+                f"instrument={self._profile.instrument_id} "
+                f"octave_mode={self._profile.octave_mode} "
+                f"start_octave={self._profile.start_octave}",
+            )
             self._emit_progress(0.0, plan.duration, 0)
             for note in plan.notes:
                 if not self._play_note(note, timeline_start):
@@ -219,6 +230,12 @@ class Player:
             self._report.stopped = self._stop_event.is_set()
             self._report.paused_count = self._pause_count
             self._report.elapsed = time.perf_counter() - started_at
+            self._trace(
+                "PLAY_END",
+                f"played={self._report.played} stopped={self._report.stopped} "
+                f"max_late={self._report.max_late_ms:.1f}ms "
+                f"errors={len(self._report.errors)}",
+            )
             with self._state_lock:
                 self._playing = False
             self._log(
@@ -262,6 +279,10 @@ class Player:
         """
         if self._profile.octave_mode == "toggle":
             self._current_octave = self._profile.start_octave
+            self._trace(
+                "PREPARE_OCTAVE",
+                f"assume={self._current_octave} reason=toggle_no_reset",
+            )
             self._log(
                 "长笛使用单键切换八度，跳过八度重置；"
                 f"假设当前为八度 {self._current_octave}。"
@@ -278,9 +299,14 @@ class Player:
                 if not self._sleep_with_stop(self._config.switch_gap_ms / 1000.0):
                     return False
             self._current_octave = 0
+            self._trace("PREPARE_OCTAVE", "reset_to=0")
             self._log("八度重置到 0")
         else:
             self._current_octave = self._profile.start_octave
+            self._trace(
+                "PREPARE_OCTAVE",
+                f"assume={self._current_octave} reason=no_reset",
+            )
             self._log(
                 f"假设乐器处于八度 {self._current_octave}；"
                 "如果手动切换过八度，请重新装备乐器或启用八度重置"
@@ -290,6 +316,11 @@ class Player:
     def _play_note(self, note: ScheduledNote, timeline_start: float) -> bool:
         """等待并演奏一个音符组。
 
+        八度切换在等待计划时间之前完成：切换本身要按住按键再留出间隔，
+        约需 70ms，若放在计划时间之后执行会让音符整体迟到。进入本方法时
+        上一个音符已经释放，提前切换不会打断它，也能给游戏留出足够的
+        响应时间。
+
         Args:
             note: 时间表音符。
             timeline_start: 时间表基准时间。
@@ -298,14 +329,26 @@ class Player:
             未被停止时返回 True。
         """
         base_deadline = timeline_start + note.time
+
+        # 先确认前台窗口并完成八度切换，再等待音符计划时间。
+        if not self._ensure_focus_or_pause():
+            return False
+        if not self._set_octave(note.octave):
+            return False
+
         if not self._wait_for_deadline(base_deadline):
             return False
 
+        # 等待期间窗口可能失焦，发送前再确认一次。
         if not self._ensure_focus_or_pause():
             return False
 
-        if not self._set_octave(note.octave):
-            return False
+        self._trace(
+            "NOTE",
+            f"plan={note.time:.3f}s octave={note.octave} "
+            f"keys={','.join(note.functions)} "
+            f"pitch={','.join(map(str, self._pitches_for(note)))}",
+        )
 
         desired = base_deadline + self._paused_total
         late_ms = max(0.0, (time.perf_counter() - desired) * 1000.0)
@@ -397,8 +440,14 @@ class Player:
                 return False
             if self._pause_event.is_set() and not self._handle_pause():
                 return False
+            previous_octave = self._current_octave
             self._backend.tap(chord, self._config.switch_hold_ms)
             self._current_octave += step
+            self._trace(
+                "OCTAVE",
+                f"{previous_octave}->{self._current_octave} "
+                f"via={function_id} target={target}",
+            )
             if not self._sleep_with_stop(self._config.switch_gap_ms / 1000.0):
                 return False
         return True
@@ -419,13 +468,23 @@ class Player:
                 return False
             if self._pause_event.is_set() and not self._handle_pause():
                 return False
+            previous_octave = self._current_octave
             self._backend.tap(chord, self._config.switch_hold_ms)
             # 当前只支持两个八度的长笛，单次按键翻转八度。
             self._current_octave = 1 - self._current_octave
+            self._trace(
+                "OCTAVE",
+                f"{previous_octave}->{self._current_octave} "
+                f"via=octave_toggle target={target}",
+            )
             if not self._sleep_with_stop(self._config.switch_gap_ms / 1000.0):
                 return False
         if self._current_octave != target:
             self._log(f"[警告] 单键八度切换未达到目标八度 {target}")
+            self._trace(
+                "OCTAVE_WARN",
+                f"actual={self._current_octave} target={target}",
+            )
             self._current_octave = target
         return True
 
@@ -436,6 +495,7 @@ class Player:
         chord = self._chords.get("stop_playing")
         if chord is None:
             return
+        self._trace("STOP_KEY", "stop_playing")
         try:
             self._backend.tap(chord, self._config.switch_hold_ms)
         except Exception as exc:  # noqa: BLE001 - 收尾阶段不能中断
@@ -450,6 +510,7 @@ class Player:
         if self._pause_started_at is None:
             self._pause_started_at = time.perf_counter()
             self._pause_count += 1
+            self._trace("PAUSE", f"count={self._pause_count}")
             self._backend.release_all()
             self._send_stop_key()
             self._log("已暂停。按暂停热键继续，按急停热键停止。")
@@ -467,8 +528,10 @@ class Player:
         """结束暂停并累计暂停时长。"""
         if self._pause_started_at is None:
             return
-        self._paused_total += time.perf_counter() - self._pause_started_at
+        paused_for = time.perf_counter() - self._pause_started_at
+        self._paused_total += paused_for
         self._pause_started_at = None
+        self._trace("RESUME", f"paused_for={paused_for:.3f}s")
         self._log("继续播放")
 
     def _sleep_with_stop(self, seconds: float) -> bool:
@@ -491,6 +554,52 @@ class Player:
             if remaining <= 0:
                 return True
             time.sleep(min(0.01, remaining))
+
+    def _trace(self, category: str, detail: str = "") -> None:
+        """写入按键日志。
+
+        日志写入失败时停用日志并警告，绝不能中断演奏。
+
+        Args:
+            category: 事件类型。
+            detail: 事件详情。
+        """
+        if self._key_log is None:
+            return
+        try:
+            self._key_log.log(category, detail)
+        except KeyLogError as exc:
+            self._key_log = None
+            self._log(f"[警告] 按键日志写入失败，已停用: {exc}")
+
+    def _pitches_for(self, note: ScheduledNote) -> list[int]:
+        """根据功能键反推时间表音符对应的 MIDI 音高。
+
+        时间表只保存功能键和八度，日志带上音高便于和原曲逐音对照。
+
+        Args:
+            note: 时间表音符。
+
+        Returns:
+            音高列表；无法识别的功能键会被跳过。
+        """
+        pitches: list[int] = []
+        for function_id in note.functions:
+            try:
+                if function_id.startswith("note_"):
+                    degree = int(function_id.split("_", 1)[1]) - 1
+                    offset = self._profile.scale_offsets[degree]
+                elif function_id.startswith("accidental_"):
+                    index = int(function_id.split("_", 1)[1]) - 1
+                    offset = self._profile.accidental_offsets[index]
+                else:
+                    continue
+            except (IndexError, ValueError):
+                continue
+            pitches.append(
+                self._profile.root_midi_note + note.octave * 12 + offset
+            )
+        return pitches
 
     def _emit_progress(self, current: float, total: float, played: int) -> None:
         """安全地调用进度回调。

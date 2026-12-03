@@ -22,9 +22,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.adapt_analysis import analyze_adaptation, format_report
 from core.arranger import ArrangeError, ArrangeSettings
 from core.errors import SongLoadError
 from core.instrument import InstrumentProfile
+from core.key_log import default_key_log_path
 from core.keybinds import KeyBindings, KeyBindingsError, default_profile_path
 from core.midi_parser import ParsedMidi
 from core.pipeline import PipelineResult, PipelineSettings
@@ -261,6 +263,7 @@ class MainWindow(QMainWindow):
         self._playback_panel.preview_stop_clicked.connect(
             self._on_preview_stop_clicked
         )
+        self._playback_panel.analyze_clicked.connect(self._on_analyze_clicked)
 
     # ------------------------------------------------------------------
     # 全局快捷键
@@ -349,6 +352,44 @@ class MainWindow(QMainWindow):
     def _on_preview_stop_clicked(self) -> None:
         """停止本地试听。"""
         self._stop_preview()
+
+    def _on_analyze_clicked(self) -> None:
+        """分析当前曲谱在所选乐器上的适配情况，结果写入日志。"""
+        if self._session_active:
+            return
+        if self._selected_path is None:
+            self._log("[提示] 请先选择曲谱。")
+            return
+        profile = self._current_profile()
+        try:
+            parsed = load_song(
+                self._selected_path,
+                track=self._current_track(),
+                allow_empty=True,
+            )
+        except SongLoadError as exc:
+            self._log(f"[错误] 适配分析失败: {exc}")
+            return
+        if not parsed.notes:
+            self._log("[提示] 当前轨道没有可分析的音符。")
+            return
+
+        try:
+            report = analyze_adaptation(parsed.notes, profile)
+        except ValueError as exc:
+            self._log(f"[错误] 适配分析失败: {exc}")
+            return
+
+        self._log(f"适配分析：{self._selected_path.name}")
+        self._log(format_report(report))
+        suggested = report.suggested.shift
+        current = self._transpose_spin.value()
+        if current != suggested:
+            self._log(
+                f"[提示] 建议把移调设为 {suggested:+d} 半音"
+                f"（当前 {current:+d}），并关闭自动移调。"
+            )
+        self.statusBar().showMessage("适配分析完成，结果见日志")
 
     def _stop_preview(self, silent: bool = False) -> None:
         """停止试听并清理状态。
@@ -758,6 +799,7 @@ class MainWindow(QMainWindow):
             pipeline_settings=pipeline,
             player_config=player_config,
             enable_hotkeys=False,
+            key_log_path=default_key_log_path(),
         )
 
     def _start_playback(self) -> None:
@@ -808,6 +850,7 @@ class MainWindow(QMainWindow):
             min_interval_ms=min_interval,
             hold_ms=hold,
             enable_hotkeys=False,
+            key_log_path=default_key_log_path(),
         )
         worker = ScaleTestWorker(request, backend_factory=self._backend_factory)
         self._start_session(worker, "音阶测试")

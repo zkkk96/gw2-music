@@ -24,6 +24,7 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 try:
+    from core.adapt_analysis import analyze_adaptation, format_report
     from core.arranger import ArrangeError, ArrangeSettings, ArrangeResult
     from core.instrument import (
         InstrumentProfile,
@@ -31,6 +32,7 @@ try:
         find_profile,
         load_profiles,
     )
+    from core.key_log import KeyLogError, KeyLogWriter, LoggingBackend, describe_chord
     from core.keybinds import (
         FUNCTION_BY_ID,
         KeyBindings,
@@ -78,6 +80,11 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--instrument", default="c_major", help="乐器配置 ID，默认 c_major")
     parser.add_argument("--list-instruments", action="store_true", help="列出乐器配置")
     parser.add_argument("--list-tracks", action="store_true", help="列出 MIDI 轨道")
+    parser.add_argument(
+        "--analyze",
+        action="store_true",
+        help="分析该曲在当前乐器上各移调方案的可演奏程度，不播放",
+    )
     parser.add_argument("--track", type=int, default=None, help="只解析指定轨道，从 0 开始")
     parser.add_argument("--include-drums", action="store_true", help="保留通道 9 的鼓音符")
     parser.add_argument(
@@ -129,6 +136,12 @@ def build_argument_parser() -> argparse.ArgumentParser:
         "--pause-hotkey", default="Ctrl+Alt+F8", help="暂停/继续热键"
     )
     parser.add_argument("--stop-hotkey", default="Ctrl+Alt+F10", help="急停热键")
+    parser.add_argument(
+        "--key-log",
+        type=Path,
+        default=None,
+        help="把每个实际发送的按键写入该文件，用于播放后比对诊断",
+    )
     parser.add_argument("--quiet", action="store_true", help="减少播放过程中的输出")
     parser.add_argument(
         "--max-preview-events",
@@ -469,6 +482,37 @@ def _print_report(report: PlaybackReport) -> None:
         print(f"[错误] {error}")
 
 
+def _key_log_header(
+    args: argparse.Namespace,
+    plan: PlaybackPlan,
+    keybinds: KeyBindings,
+    profile: InstrumentProfile,
+) -> list[str]:
+    """构造按键日志的头部说明。
+
+    Args:
+        args: 命令行参数。
+        plan: 时间表。
+        keybinds: 键位配置。
+        profile: 乐器配置。
+
+    Returns:
+        说明行列表。
+    """
+    lines = [
+        f"曲谱: {args.midi_file}",
+        f"乐器: {profile.name} id={profile.instrument_id} "
+        f"root={profile.root_midi_note} octaves={profile.octave_count} "
+        f"octave_mode={profile.octave_mode}",
+        f"时间表: {len(plan.notes)} 个音符，时长 {plan.duration:.3f}s，"
+        f"min_interval={args.min_interval_ms}ms hold={args.hold_ms}ms "
+        f"transpose={args.transpose} auto_transpose={args.auto_transpose}",
+    ]
+    for function, chord in keybinds.items():
+        lines.append(f"键位 {function.function_id}: {chord.display}")
+    return lines
+
+
 def _run_playback(
     args: argparse.Namespace,
     plan: PlaybackPlan,
@@ -494,10 +538,31 @@ def _run_playback(
         verbose=not args.quiet,
     )
 
+    writer: KeyLogWriter | None = None
+    if args.key_log is not None:
+        try:
+            writer = KeyLogWriter(
+                args.key_log,
+                header=_key_log_header(args, plan, keybinds, profile),
+            )
+            print(f"按键日志: {writer.path}")
+        except KeyLogError as exc:
+            print(f"警告: 按键日志未启用: {exc}", file=sys.stderr)
+            writer = None
+
     listener: HotkeyListener | None = None
     try:
-        with SendInputBackend() as backend:
-            player = Player(backend, keybinds, profile, config)
+        with SendInputBackend() as real_backend:
+            backend = real_backend
+            if writer is not None:
+                backend = LoggingBackend(
+                    real_backend,
+                    writer,
+                    describe=lambda chord: describe_chord(keybinds, chord),
+                )
+            player = Player(
+                backend, keybinds, profile, config, key_log=writer
+            )
             listener = _create_hotkey_listener(args, player)
             try:
                 report = player.play(plan)
@@ -515,6 +580,9 @@ def _run_playback(
     except (InputError, PlayerError, CliError) as exc:
         print(f"错误: {exc}", file=sys.stderr)
         return 1
+    finally:
+        if writer is not None:
+            writer.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -566,6 +634,21 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.list_tracks:
         _print_tracks(parsed)
+        return 0
+
+    if args.analyze:
+        try:
+            report = analyze_adaptation(parsed.notes, profile)
+        except ValueError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 1
+        print()
+        print(format_report(report))
+        print()
+        print(
+            f"播放建议: --instrument {profile.instrument_id} "
+            f"--no-auto-transpose --transpose {report.suggested.shift:+d}"
+        )
         return 0
 
     try:

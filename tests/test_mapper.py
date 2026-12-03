@@ -190,6 +190,37 @@ class MapperTests(unittest.TestCase):
                 MapperSettings(force_octave=99),
             )
 
+    def test_lookahead_moves_switch_before_boundary_note(self) -> None:
+        """边界音应跟随下一个音的固定八度，把切换提前到本音之前。"""
+        # E5(76) 后面是 D#5(75)，D#5 只能落在低八度；当前八度是 1。
+        result = map_groups(
+            [NoteGroup(0.0, (76,)), NoteGroup(0.5, (75,))],
+            self.flute,
+            MapperSettings(initial_octave=1),
+        )
+        self.assertEqual([note.octave for note in result.notes], [0, 0])
+        self.assertEqual(result.notes[0].functions, ("note_8",))
+        self.assertEqual(result.notes[1].functions, ("note_7",))
+
+    def test_lookahead_follows_next_high_octave(self) -> None:
+        """E5 后面是只能在高八度的 F#5 时，应选高八度表示。"""
+        result = map_groups(
+            [NoteGroup(0.0, (76,)), NoteGroup(0.5, (78,))],
+            self.flute,
+            MapperSettings(initial_octave=0),
+        )
+        self.assertEqual([note.octave for note in result.notes], [1, 1])
+        self.assertEqual(result.notes[0].functions, ("note_1",))
+
+    def test_no_lookahead_when_next_is_boundary(self) -> None:
+        """下一个音也是边界音时无法确定八度，应保持当前八度。"""
+        result = map_groups(
+            [NoteGroup(0.0, (76,)), NoteGroup(0.5, (76,))],
+            self.flute,
+            MapperSettings(initial_octave=0),
+        )
+        self.assertEqual([note.octave for note in result.notes], [0, 0])
+
     def test_empty_groups_return_empty_result(self) -> None:
         """空输入应返回空结果。"""
         result = map_groups([], self.c_major)

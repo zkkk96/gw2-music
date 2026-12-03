@@ -107,11 +107,40 @@ def _representations(pitch: int, profile: InstrumentProfile) -> list[tuple[int, 
     return []
 
 
+def _forced_octaves(
+    pitches: Sequence[int],
+    profile: InstrumentProfile,
+    force_octave: int | None,
+) -> set[int]:
+    """返回一组音高无法移动的八度集合。
+
+    只有单一表示的音才能确定八度；八度边界音有多个表示，无法确定，
+    不加入结果。
+
+    Args:
+        pitches: 音高序列。
+        profile: 乐器配置。
+        force_octave: 强制使用的八度；为 None 时按乐器音域判断。
+
+    Returns:
+        确定的八度集合；全部是边界音或不可演奏时为空集。
+    """
+    forced: set[int] = set()
+    for pitch in pitches:
+        reps = _representations(pitch, profile)
+        if force_octave is not None:
+            reps = [rep for rep in reps if rep[0] == force_octave]
+        if len(reps) == 1:
+            forced.add(reps[0][0])
+    return forced
+
+
 def _assign_representations(
     pitches: Sequence[int],
     profile: InstrumentProfile,
     preferred_octave: int,
     force_octave: int | None = None,
+    next_forced_octaves: set[int] | None = None,
 ) -> tuple[dict[int, list[tuple[int, str]]], list[int]]:
     """把一组音高分配到八度子组。
 
@@ -120,10 +149,14 @@ def _assign_representations(
         profile: 乐器配置。
         preferred_octave: 当前八度，优先用它表示边界音。
         force_octave: 强制使用的八度；为 None 时允许跨八度。
+        next_forced_octaves: 下一个和弦组中确定无法移动的八度集合。
+            边界音会优先选择这些八度，把切换提前到本音之前，减少
+            乐句内部（两个相邻音之间）的跨八度跳变。
 
     Returns:
         ``(八度 -> [(音高, 功能 ID)] 的字典, 无法映射的音高列表)``。
     """
+    next_octaves = next_forced_octaves or set()
     rep_map: dict[int, list[tuple[int, str]]] = {}
     unplayable: list[int] = []
     for pitch in pitches:
@@ -156,16 +189,22 @@ def _assign_representations(
             flexible.append((pitch, reps))
 
     if not groups:
-        # 全部都是八度边界音时，优先用当前八度表示。
+        # 全部都是八度边界音时，优先选择下一个音无法移动的八度，
+        # 把切换提前到当前音之前；其次才用当前八度表示。
+        first_reps = next(iter(rep_map.values()))
         seed_octave = next(
-            (octave for octave, _function in next(iter(rep_map.values())) if octave == preferred_octave),
-            next(iter(rep_map.values()))[0][0],
+            (octave for octave, _function in first_reps if octave in next_octaves),
+            next(
+                (octave for octave, _function in first_reps if octave == preferred_octave),
+                first_reps[0][0],
+            ),
         )
         groups[seed_octave] = []
 
     for pitch, reps in flexible:
         candidates = [
             (
+                1 if octave in next_octaves else 0,
                 1 if octave == preferred_octave else 0,
                 len(groups[octave]),
                 -abs(octave - preferred_octave),
@@ -175,16 +214,26 @@ def _assign_representations(
             if octave in groups
         ]
         if candidates:
-            _preferred, _count, _distance, chosen_octave = max(candidates)
+            (
+                _matches_next,
+                _preferred,
+                _count,
+                _distance,
+                chosen_octave,
+            ) = max(candidates)
             function = next(
                 function for octave, function in reps if octave == chosen_octave
             )
             groups[chosen_octave].append((pitch, function))
         else:
-            # 优先选择离当前八度最近的表示。
+            # 优先选择与下一个音一致且离当前八度最近的表示。
             octave, function = min(
                 reps,
-                key=lambda item: (abs(item[0] - preferred_octave), item[0]),
+                key=lambda item: (
+                    0 if item[0] in next_octaves else 1,
+                    abs(item[0] - preferred_octave),
+                    item[0],
+                ),
             )
             groups.setdefault(octave, []).append((pitch, function))
 
@@ -213,6 +262,7 @@ def _map_group(
     profile: InstrumentProfile,
     settings: MapperSettings,
     current_octave: int,
+    next_pitches: Sequence[int] = (),
 ) -> tuple[list[MappedNote], int, int, int]:
     """映射一个和弦组。
 
@@ -221,15 +271,20 @@ def _map_group(
         profile: 乐器配置。
         settings: 映射参数。
         current_octave: 当前八度，用于优先选择表示。
+        next_pitches: 下一个和弦组的音高，用于提前决定边界音的八度。
 
     Returns:
         ``(映射结果列表, 丢弃数, 是否发生跨八度拆分, 结束八度)``。
     """
+    next_forced_octaves = _forced_octaves(
+        next_pitches, profile, settings.force_octave
+    )
     subgroups, unplayable = _assign_representations(
         group.pitches,
         profile,
         current_octave,
         settings.force_octave,
+        next_forced_octaves,
     )
     if not subgroups:
         return [], len(unplayable), 0, current_octave
@@ -311,9 +366,15 @@ def map_groups(
     split_chord_count = 0
     mono_split_count = 0
 
-    for group in groups:
+    group_list = list(groups)
+    for index, group in enumerate(group_list):
+        next_pitches: Sequence[int] = (
+            group_list[index + 1].pitches
+            if index + 1 < len(group_list)
+            else ()
+        )
         mapped, dropped, split, end_octave = _map_group(
-            group, profile, effective_settings, current_octave
+            group, profile, effective_settings, current_octave, next_pitches
         )
         current_octave = end_octave
         dropped_count += dropped

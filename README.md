@@ -263,7 +263,12 @@ py -3 spike/send_keys_spike.py --allow-any-window --countdown 5 --keys "1 2 3 4 
 
 # 使用自定义键位
 .\.venv\Scripts\python.exe cli\play_midi.py "song.mid" --keybinds profiles\keybinds.json
+
+# 分析曲谱在长笛上的适配情况（不播放）
+.\.venv\Scripts\python.exe cli\play_midi.py "song.mid" --instrument e_major_flute --analyze
 ```
+
+`--analyze` 会列出各移调方案的可演奏音符数、丢音数、折返数和八度切换数，给出推荐移调；如果知道旋律在哪条轨道，先加 `--track N` 再分析，结果更准确。
 
 ### 主要参数
 
@@ -341,6 +346,7 @@ py -3 spike/send_keys_spike.py --allow-any-window --countdown 5 --keys "1 2 3 4 
 - **开关项**：自动移调、音域折返、单八度、播放前重置八度、允许非游戏窗口、全局热键。
 - **自定义快捷键**：播放、暂停/继续、停止均可改键，并保存到设置。
 - **本地试听**：用 Windows 自带 MIDI 合成器播放当前曲谱/轨道，不发送按键。
+- **适配分析**：分析当前曲谱在各移调下能演奏多少音符、丢多少音、切换几次八度，结果写入日志并给出推荐移调。
 - **音阶测试**：按当前间隔和按住时长发送 1-8，用于听是否有漏音。
 - **键位设置**：直接打开 PySide6 键位编辑器，保存后可重新加载。
 - **日志**：解析统计、映射统计、警告、暂停和错误都会记录。
@@ -449,6 +455,27 @@ py -3 spike/send_keys_spike.py --allow-any-window --countdown 5 --keys "1 2 3 4 
 - 标准八度组和长笛八度组可以共用相同键位，这两组之间的重复不会被拒绝。
 - 工具无法向长笛发送独立的“降八度重置”。播放前请重新装备长笛，确保它处于默认八度；播放器会在日志中提示。
 - 其他乐器仍使用“降八度/升八度”标准组；没有实测过的乐器请不要随意套用长笛行为。
+
+### 按键日志（诊断）
+
+如果播放时出现突然升/降八度、丢音或节奏异常，可以让播放器记录实际发送的每个按键，便于比对：
+
+- 图形界面：每次播放和音阶测试都会自动写入 `logs/play-YYYYmmdd-HHMMSS.log`，播放开始后日志面板会显示具体路径。
+- 命令行：加 `--key-log logs/my-play.log`。
+
+日志每行依次是相对秒、墙钟时间、事件类型和详情。常见事件：
+
+| 类型 | 含义 |
+| --- | --- |
+| `PLAY_START` / `PLAY_END` | 时间表开始和结束 |
+| `PREPARE_OCTAVE` | 播放前重置或假设的八度 |
+| `OCTAVE` | 八度切换，含切换前后八度和目标八度 |
+| `NOTE` | 计划时间、目标八度、功能键和反推的 MIDI 音高 |
+| `PRESS` / `RELEASE` / `TAP` | 实际发送的物理按键 |
+| `STOP_KEY` | 长笛停止演奏键 |
+| `PAUSE` / `RESUME` | 暂停与继续 |
+
+`NOTE` 的计划时间与后续 `PRESS` 的相对秒之差就是实际发送延迟；`OCTAVE` 事件与 `TAP` 交替出现的节奏可以对照原曲判断切换是否多余。
 
 ### 配置文件
 
