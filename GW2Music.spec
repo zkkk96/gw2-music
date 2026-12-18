@@ -13,6 +13,7 @@ hiddenimports = [
 datas = [
     ("songs/gw2mb", "songs/gw2mb"),
     ("assets/icon.png", "assets"),
+    ("assets/icon.ico", "assets"),
 ]
 datas += copy_metadata("mido")
 

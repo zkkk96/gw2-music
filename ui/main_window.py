@@ -31,7 +31,7 @@ from core.errors import SongLoadError
 from core.key_log import default_key_log_path
 from core.keybinds import KeyBindings, KeyBindingsError, default_profile_path
 from core.models import Song
-from core.paths import resource_path
+from core.paths import bundle_dir, resource_path
 from core.pipeline import PipelineResult, PipelineSettings
 from core.playback import PlaybackError, PlaybackSettings
 from core.player import PlayerConfig, PlayerError
@@ -39,6 +39,7 @@ from core.preview import MidiPreviewPlayer, PreviewError, build_preview_score
 from core.song_loader import load_song
 from input.sendinput import SendInputBackend
 from ui.hotkey_manager import HotkeyManager
+from ui.icon import app_icon
 from ui.keybind_editor import KeybindEditorWindow
 from ui.library_panel import LibraryPanel
 from ui.log_panel import LogPanel
@@ -58,6 +59,9 @@ from ui.style import MAIN_WINDOW_STYLESHEET
 
 _SUPPORTED_SUFFIXES = frozenset({".abc", ".json"})
 _SAMPLE_DIR = "songs/gw2mb"
+# 内置示例位于 PyInstaller 临时目录，保存设置时改用该前缀记录相对路径，
+# 下次启动时再解析到新的临时目录。
+_SAMPLE_PATH_PREFIX = "@sample/"
 _GW2MB_ID_PATTERN = re.compile(r"\[gw2mb-(\d+)\]", re.IGNORECASE)
 
 
@@ -135,6 +139,7 @@ class MainWindow(QMainWindow):
     def _build_ui(self) -> None:
         """创建主窗口骨架。"""
         self.setWindowTitle("GW2 Music - 竖琴演奏助手")
+        self.setWindowIcon(app_icon())
         self.resize(1240, 860)
         self.setMinimumSize(1020, 720)
         self.setStyleSheet(MAIN_WINDOW_STYLESHEET)
@@ -394,12 +399,16 @@ class MainWindow(QMainWindow):
 
     def _save_settings(self) -> None:
         """保存窗口布局和参数。"""
+        playlist_paths = [
+            self._serialize_playlist_path(path)
+            for path in self._library.playlist_paths()
+        ]
         self._settings_store.save(
             self,
             self._main_splitter,
             self._right_splitter,
             self._options,
-            self._library.playlist_paths(),
+            playlist_paths,
             self._last_dir,
         )
         if self._hotkey_manager is not None:
@@ -410,36 +419,40 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _load_playlist(self) -> None:
-        """从设置恢复曲谱列表；首次运行时加载内置示例。"""
-        has_saved = self._settings.contains("playlist/paths")
+        """从设置恢复曲谱列表；没有可用曲谱时加载内置示例。
+
+        保存的列表可能来自旧版本或指向已移动的文件。只要恢复后列表为空，
+        就回退到内置示例，保证打包程序启动后始终有曲谱可看。
+        """
         raw = self._settings.value("playlist/paths", [])
         if isinstance(raw, str):
-            paths = [raw]
+            saved_paths = [raw]
         elif isinstance(raw, list):
-            paths = [str(item) for item in raw]
+            saved_paths = [str(item) for item in raw]
         else:
-            paths = []
+            saved_paths = []
 
-        playlist_paths = [
-            Path(path) for path in paths if Path(path).suffix.lower() in _SUPPORTED_SUFFIXES
-        ]
-        if len(playlist_paths) != len(paths):
+        playlist_paths: list[Path] = []
+        skipped = 0
+        for saved_path in saved_paths:
+            path = self._resolve_playlist_path(saved_path)
+            if path.suffix.lower() in _SUPPORTED_SUFFIXES:
+                playlist_paths.append(path)
+            else:
+                skipped += 1
+        if skipped:
             self._log("[提示] 已跳过不支持的旧曲谱文件。")
 
-        using_samples = False
-        if not playlist_paths and not has_saved and self._load_samples:
-            playlist_paths = self._sample_paths()
-            using_samples = bool(playlist_paths)
-            if using_samples:
-                self._log(f"已加载 {len(playlist_paths)} 首内置示例曲谱。")
-
         if playlist_paths:
-            if using_samples:
-                self._library.add_paths(playlist_paths, announce=False)
+            self._library.load_paths(playlist_paths)
+
+        if self._library.playlist.count() == 0:
+            sample_paths = self._sample_paths() if self._load_samples else []
+            if sample_paths:
+                self._library.add_paths(sample_paths, announce=False)
+                self._log(f"已加载 {len(sample_paths)} 首内置示例曲谱。")
             else:
-                self._library.load_paths(playlist_paths)
-        else:
-            self._clear_song_info()
+                self._clear_song_info()
 
     @staticmethod
     def _sample_paths() -> list[Path]:
@@ -452,6 +465,45 @@ class MainWindow(QMainWindow):
         if not sample_dir.is_dir():
             return []
         return sorted(sample_dir.glob("*.abc"))
+
+    @staticmethod
+    def _resolve_playlist_path(saved_path: str) -> Path:
+        """把设置中的播放列表条目还原为路径。
+
+        内置示例保存为 ``@sample/`` 相对标记，需要解析到当前运行环境的
+        资源目录（打包后是新的临时解压目录）。
+
+        Args:
+            saved_path: 设置中保存的路径或标记。
+
+        Returns:
+            可用于读取的路径。
+        """
+        if saved_path.startswith(_SAMPLE_PATH_PREFIX):
+            relative = saved_path[len(_SAMPLE_PATH_PREFIX):]
+            return resource_path(relative)
+        return Path(saved_path)
+
+    @staticmethod
+    def _serialize_playlist_path(raw_path: str) -> str:
+        """把播放列表路径转换为设置中的稳定写法。
+
+        打包后的内置示例位于临时解压目录，直接保存绝对路径会在下次启动时
+        失效，因此转换为 ``@sample/`` 相对标记。
+
+        Args:
+            raw_path: 播放列表中的路径。
+
+        Returns:
+            设置中保存的路径或标记。
+        """
+        try:
+            relative = Path(raw_path).resolve().relative_to(
+                bundle_dir().resolve()
+            )
+        except (OSError, ValueError):
+            return raw_path
+        return _SAMPLE_PATH_PREFIX + relative.as_posix()
 
     def _add_playlist_paths(self, paths: list[Path], save: bool = True) -> None:
         """向列表添加曲谱。

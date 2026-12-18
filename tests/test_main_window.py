@@ -21,6 +21,7 @@ try:
 
     from core.hotkey_config import HotkeyConfig
     from core.keys import parse_chord
+    from ui.icon import app_icon
     from ui.main_window import MainWindow
 
     _IMPORT_ERROR: Exception | None = None
@@ -317,6 +318,80 @@ class MainWindowTests(unittest.TestCase):
             window.close()
             window.deleteLater()
             self.app.processEvents()
+
+    def test_samples_replace_unusable_saved_playlist(self) -> None:
+        """保存的旧路径全部失效时应回退到内置示例。"""
+        settings = QSettings(
+            str(self.root / "stale.ini"), QSettings.Format.IniFormat
+        )
+        settings.setValue(
+            "playlist/paths",
+            [
+                str(self.root / "old.mid"),
+                str(self.root / "missing.abc"),
+            ],
+        )
+        settings.sync()
+        window = MainWindow(
+            keybinds_path=self.keybinds_path,
+            settings=settings,
+            backend_factory=lambda: FakeBackend(),
+            enable_global_hotkeys=False,
+            preview_factory=lambda: FakePreview(),
+            load_samples=True,
+        )
+        try:
+            self.assertEqual(window._playlist.count(), 5)
+        finally:
+            window.close()
+            window.deleteLater()
+            self.app.processEvents()
+
+    def test_samples_are_saved_with_stable_marker(self) -> None:
+        """内置示例应保存为 @sample/ 标记，重启后仍能恢复。"""
+        settings = QSettings(
+            str(self.root / "marker.ini"), QSettings.Format.IniFormat
+        )
+        window = MainWindow(
+            keybinds_path=self.keybinds_path,
+            settings=settings,
+            backend_factory=lambda: FakeBackend(),
+            enable_global_hotkeys=False,
+            preview_factory=lambda: FakePreview(),
+            load_samples=True,
+        )
+        try:
+            self.assertEqual(window._playlist.count(), 5)
+            window._save_settings()
+            saved = settings.value("playlist/paths")
+            self.assertIsInstance(saved, list)
+            self.assertEqual(len(saved), 5)
+            self.assertTrue(
+                all(str(item).startswith("@sample/") for item in saved)
+            )
+        finally:
+            window.close()
+            window.deleteLater()
+            self.app.processEvents()
+
+        restored = MainWindow(
+            keybinds_path=self.keybinds_path,
+            settings=settings,
+            backend_factory=lambda: FakeBackend(),
+            enable_global_hotkeys=False,
+            preview_factory=lambda: FakePreview(),
+            load_samples=False,
+        )
+        try:
+            self.assertEqual(restored._playlist.count(), 5)
+        finally:
+            restored.close()
+            restored.deleteLater()
+            self.app.processEvents()
+
+    def test_app_icon_is_available(self) -> None:
+        """应用图标应从资源目录加载成功。"""
+        self.assertFalse(app_icon().isNull())
 
     def test_imported_song_is_added(self) -> None:
         """粘贴导入返回的路径应加入播放列表。"""

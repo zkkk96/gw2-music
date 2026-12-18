@@ -62,6 +62,7 @@ from core.keys import (  # noqa: E402
     KeyChordError,
     key_name_from_vk,
 )
+from ui.icon import app_icon  # noqa: E402
 from ui.style import CLAUDE_STYLESHEET  # noqa: E402
 
 COLOR_ERROR = "#A33A2B"
@@ -175,6 +176,7 @@ class KeybindEditorWindow(QMainWindow):
     def _build_ui(self) -> None:
         """创建窗口骨架，分块构建界面。"""
         self.setWindowTitle("GW2 Music - 键位设置")
+        self.setWindowIcon(app_icon())
         self.resize(1000, 720)
         self.setMinimumSize(900, 620)
 

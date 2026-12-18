@@ -17,13 +17,14 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 try:
     from PySide6.QtCore import QLibraryInfo, QSettings, QTranslator
-    from PySide6.QtGui import QFont, QIcon
+    from PySide6.QtGui import QFont
     from PySide6.QtWidgets import QApplication, QMessageBox
 
     from core.errors import SongLoadError
     from core.paths import resource_path
     from core.preview import PreviewError, build_preview_score, write_preview_midi
     from core.song_loader import load_song
+    from ui.icon import app_icon
     from ui.main_window import MainWindow
     from ui.style import CLAUDE_STYLESHEET
 except ImportError as _import_error:
@@ -77,6 +78,10 @@ def _run_self_test(application: QApplication) -> int:
     Returns:
         退出码。
     """
+    if application.windowIcon().isNull():
+        print("SELF_TEST_FAILED: window icon not loaded", file=sys.stderr)
+        return 1
+
     with tempfile.TemporaryDirectory() as temp_dir:
         settings = QSettings(
             str(Path(temp_dir) / "settings.ini"),
@@ -103,6 +108,26 @@ def _run_self_test(application: QApplication) -> int:
         application.processEvents()
     print("SELF_TEST_OK")
     return 0
+
+
+def _set_taskbar_identity() -> None:
+    """设置 Windows 任务栏应用 ID。
+
+    Windows 通过 AppUserModelID 识别任务栏按钮。显式设置后，任务栏会使用
+    本程序的图标，而不是按可执行文件路径缓存的其他图标。
+
+    该调用失败不影响程序运行，只在标准错误输出提示。
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "GW2Music.App"
+        )
+    except (AttributeError, OSError) as exc:
+        print(f"提示: 无法设置任务栏应用 ID: {exc}", file=sys.stderr)
 
 
 def _install_chinese_translations(application: QApplication) -> None:
@@ -136,13 +161,14 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     args = build_argument_parser().parse_args(argv)
+    _set_taskbar_identity()
     application = QApplication.instance() or QApplication([sys.argv[0]])
     application.setApplicationName("GW2 Music")
     application.setApplicationDisplayName("GW2 Music")
     application.setStyle("Fusion")
     application.setFont(QFont("Microsoft YaHei UI", 10))
     application.setStyleSheet(CLAUDE_STYLESHEET)
-    application.setWindowIcon(QIcon(str(resource_path("assets/icon.png"))))
+    application.setWindowIcon(app_icon())
     _install_chinese_translations(application)
 
     if args.self_test:
