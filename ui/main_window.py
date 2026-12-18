@@ -6,6 +6,7 @@ MIDI 处理与播放由后台 worker 完成，界面线程只负责交互。
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from core.adapt_analysis import (
 )
 from core.arranger import ArrangeError, ArrangeSettings
 from core.errors import SongLoadError
+from core.gw2mb_parser import instrument_display_name, suggest_profile_id
 from core.instrument import InstrumentProfile
 from core.key_log import default_key_log_path
 from core.keybinds import KeyBindings, KeyBindingsError, default_profile_path
@@ -40,6 +42,7 @@ from core.song_loader import load_song
 from core.playback import PlaybackError, PlaybackSettings
 from core.player import PlayerConfig, PlayerError
 from input.sendinput import SendInputBackend
+from ui.gw2mb_import_dialog import Gw2mbImportDialog
 from ui.hotkey_manager import HotkeyManager
 from ui.keybind_editor import KeybindEditorWindow
 from ui.library_panel import LibraryPanel
@@ -56,6 +59,13 @@ from ui.playback_worker import (
 )
 from ui.settings_store import WindowSettings
 from ui.style import MAIN_WINDOW_STYLESHEET
+
+# gw2mb 导入文件名中的乐器标记，例如 “Title - [harp] [gw2mb-10629].abc”。
+_GW2MB_FILENAME_PATTERN = re.compile(
+    r"\[(harp|lute|flute|bell2|bell|bass|horn)\] \[gw2mb-\d+\]",
+    re.IGNORECASE,
+)
+
 
 class MainWindow(QMainWindow):
     """GW2 Music 主窗口。"""
@@ -198,6 +208,10 @@ class MainWindow(QMainWindow):
         add_action.setShortcut(QKeySequence("Ctrl+O"))
         add_action.triggered.connect(self._on_add_songs)
         file_menu.addAction(add_action)
+        gw2mb_action = QAction("从 GW2MB 归档导入...", self)
+        gw2mb_action.setShortcut(QKeySequence("Ctrl+Shift+O"))
+        gw2mb_action.triggered.connect(self._on_import_gw2mb)
+        file_menu.addAction(gw2mb_action)
         file_menu.addSeparator()
         exit_action = QAction("退出", self)
         exit_action.setShortcut(QKeySequence("Ctrl+Q"))
@@ -221,7 +235,7 @@ class MainWindow(QMainWindow):
         help_menu.addAction(about_action)
 
         self._input_actions.extend(
-            [add_action, edit_action, reload_action, self._hotkey_action]
+            [add_action, gw2mb_action, edit_action, reload_action, self._hotkey_action]
         )
 
     def _create_aliases(self) -> None:
@@ -257,6 +271,7 @@ class MainWindow(QMainWindow):
         self._library.playlist_changed.connect(self._on_playlist_changed)
         self._library.instrument_changed.connect(self._on_instrument_changed)
         self._library.add_requested.connect(self._on_add_songs)
+        self._library.gw2mb_import_requested.connect(self._on_import_gw2mb)
         self._library.edit_keybinds_requested.connect(self._open_keybind_editor)
         self._library.reload_keybinds_requested.connect(self._on_reload_keybinds)
         self._library.log.connect(self._log)
@@ -599,6 +614,61 @@ class MainWindow(QMainWindow):
         self._library.add_paths([Path(filename) for filename in files])
         self._save_settings()
 
+    def _on_import_gw2mb(self) -> None:
+        """打开 gw2mb 归档并选择导入曲谱。"""
+        if self._session_active:
+            self._log("[提示] 播放中不能导入曲谱。")
+            return
+        file_path, _selected_filter = QFileDialog.getOpenFileName(
+            self,
+            "选择 gw2mb 归档页面",
+            self._last_dir,
+            "gw2mb 归档 (*.html *.htm);;所有文件 (*)",
+        )
+        if not file_path:
+            return
+        self._last_dir = str(Path(file_path).parent)
+        dialog = Gw2mbImportDialog(Path(file_path), self)
+        dialog.songs_imported.connect(self._on_gw2mb_songs_imported)
+        dialog.exec()
+
+    def _on_gw2mb_songs_imported(
+        self,
+        paths: object,
+        source_instrument: str,
+    ) -> None:
+        """把 gw2mb 导入结果加入播放列表，并按来源乐器切换配置。
+
+        Args:
+            paths: 导入的文件路径列表。
+            source_instrument: 本次导入共有的来源乐器；空字符串表示混合。
+        """
+        imported_paths = [Path(str(path)) for path in paths]  # type: ignore[union-attr]
+        added = self._library.add_paths(imported_paths)
+        self._save_settings()
+        self._log(
+            f"[GW2MB] 导入 {len(imported_paths)} 首曲谱，"
+            f"播放列表新增 {added} 首。"
+        )
+
+        if not source_instrument:
+            self._log("[GW2MB] 本次导入包含多种乐器，未自动切换乐器配置。")
+            return
+        profile_id = suggest_profile_id(source_instrument)
+        profile = self._profiles.get(profile_id) if profile_id else None
+        if profile is None:
+            self._log(
+                f"[GW2MB] 来源乐器 {source_instrument} 没有匹配的乐器配置，"
+                "请手动选择。"
+            )
+            return
+        self._library.select_instrument(profile.instrument_id)
+        self._on_instrument_changed(profile.instrument_id)
+        self._log(
+            f"[GW2MB] 检测到来源乐器 {source_instrument}，"
+            f"已切换到 {profile.name}。"
+        )
+
     def _on_playlist_changed(self) -> None:
         """曲谱列表变化时保存并刷新状态。"""
         self._save_settings()
@@ -642,10 +712,17 @@ class MainWindow(QMainWindow):
             and parsed.tracks[0].name
         ):
             display_title = parsed.tracks[0].name
+        instrument_note = ""
+        instrument_match = _GW2MB_FILENAME_PATTERN.search(path.name)
+        if instrument_match is not None:
+            instrument_note = (
+                f"来源乐器 {instrument_display_name(instrument_match.group(1))} · "
+            )
         self._playback_panel.set_song(
             display_title,
-            f"时长 {parsed.duration:.1f}s · 音符 {len(parsed.notes)} · "
-            f"轨道 {len(parsed.tracks)} · 速度变化 {parsed.tempo_changes}",
+            f"{instrument_note}时长 {parsed.duration:.1f}s · "
+            f"音符 {len(parsed.notes)} · 轨道 {len(parsed.tracks)} · "
+            f"速度变化 {parsed.tempo_changes}",
             str(path),
         )
         self._playback_panel.set_tracks(

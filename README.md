@@ -11,6 +11,7 @@
 - [x] M2：PySide6 主窗口（播放列表、乐器预设、参数、音阶校准、日志、自定义快捷键）
 - [x] M3.1：ABC 谱解析、Score JSON、统一曲谱加载和 MIDI 导出
 - [x] M3.2：本地试听（Windows 系统 MIDI 合成器，不发送按键）
+- [x] M3.3：gw2mb 归档选择性导入（按乐器过滤/搜索/勾选，ABC 或 JSON，来源乐器标识）
 - [ ] M4：实时 MIDI 输入、可选的游戏内叠加界面
 
 ## 环境要求
@@ -45,6 +46,7 @@ gw2-music/
 │   ├── pipeline.py            # 共享的解析 -> 编曲 -> 映射 -> 时间表管线
 │   ├── score.py               # 可编辑 Score 模型、JSON、MIDI 导出
 │   ├── abc_parser.py          # ABC 谱解析
+│   ├── gw2mb_parser.py        # gw2mb 归档解析、方言规范化与导入
 │   ├── song_loader.py         # MIDI/ABC/JSON 统一加载
 │   ├── preview.py             # 本地试听（Windows MCI）
 │   ├── hotkey_config.py       # 播放/暂停/停止快捷键配置
@@ -69,6 +71,7 @@ gw2-music/
 │   ├── hotkey_manager.py      # 快捷键配置与生命周期
 │   ├── hotkey_controller.py   # 全局热键 -> Qt 信号
 │   ├── hotkey_dialog.py       # 快捷键设置对话框
+│   ├── gw2mb_import_dialog.py # gw2mb 归档选择性导入对话框
 │   ├── pipeline_log.py        # 管线统计日志格式化
 │   ├── settings_store.py      # 窗口设置持久化
 │   ├── style.py               # 主窗口样式
@@ -99,6 +102,24 @@ gw2-music/
 ```
 
 未安装 PySide6 或 mido 时，对应测试会自动跳过，其余测试仍可运行。
+
+## GW2MB 曲谱导入
+
+使用浏览器打开 `http://gw2mb.com/archive.php`，把页面保存到本地（例如 `downloads/Music Box _ Archive.html`）。程序只读取本地保存的 HTML，不联网抓取。
+
+1. 点击主窗口左侧“GW2MB”按钮，或选择“文件 → 从 GW2MB 归档导入...”。
+2. 选择保存好的 HTML 文件。
+3. 在导入对话框中按乐器过滤、搜索标题/转录者/ID，勾选需要的曲谱。
+4. 选择输出目录和格式（ABC 推荐，也可选带来源元数据的 Score JSON），点击“导入选中”。
+
+导入文件会带来源标识：
+
+- 文件名形如 `曲名 - [harp] [gw2mb-10629].abc`；
+- ABC 头部包含 `O:gw2mb archive 10629` 和 `I:gw2mb-instrument=harp`；
+- 主界面选中曲谱时会显示“来源乐器”；
+- 若一次导入的曲谱来源乐器一致，会自动切换到对应的乐器配置。
+
+曲谱版权归原作曲者和转录者所有，请仅用于个人学习和游戏内演奏。
 
 ## M0：验证按键能否送达游戏
 
