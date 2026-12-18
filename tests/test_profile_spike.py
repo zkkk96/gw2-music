@@ -24,7 +24,7 @@ class ResolveFunctionIdsTests(unittest.TestCase):
 
     def test_all_selector(self) -> None:
         """all 应包含全部功能。"""
-        self.assertEqual(len(profile_spike.resolve_function_ids("all")), 17)
+        self.assertEqual(len(profile_spike.resolve_function_ids("all")), 15)
 
     def test_mixed_selectors_deduplicate(self) -> None:
         """混合选择器应去重并保持顺序。"""

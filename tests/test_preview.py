@@ -12,9 +12,8 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 try:
-    import mido  # noqa: F401
+    import mido
 
-    from core.midi_parser import parse_midi
     from core.preview import (
         MidiPreviewPlayer,
         PreviewError,
@@ -52,12 +51,18 @@ class PreviewTests(unittest.TestCase):
             build_preview_score([])
 
     def test_write_preview_midi(self) -> None:
-        """临时 MIDI 应能被重新解析。"""
+        """临时 MIDI 应包含曲谱中的音高。"""
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "preview.mid"
             write_preview_midi(self._score(), path)
-            parsed = parse_midi(path)
-        self.assertEqual([note.pitch for note in parsed.notes], [60, 64])
+            midi = mido.MidiFile(str(path))
+            pitches = [
+                message.note
+                for track in midi.tracks
+                for message in track
+                if message.type == "note_on" and message.velocity > 0
+            ]
+        self.assertEqual(pitches, [60, 64])
 
     def test_player_commands_and_cleanup(self) -> None:
         """播放器应发送 open/play/stop/close 并清理临时文件。"""

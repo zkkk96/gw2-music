@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from core.hotkey_config import HotkeyConfig
 from core.keys import KeyChord, KeyChordError, key_name_from_vk
+from ui.style import CLAUDE_STYLESHEET
 
 _SPECIAL_KEYS = {
     int(Qt.Key.Key_Escape): "Esc",
@@ -102,6 +103,7 @@ class HotkeyCaptureButton(QPushButton):
             parent: 父控件。
         """
         super().__init__(parent)
+        self.setObjectName("bindingButton")
         self._chord = chord
         self._capturing = False
         self.clicked.connect(self._start_capture)
@@ -211,6 +213,7 @@ class HotkeyDialog(QDialog):
             parent: 父窗口。
         """
         super().__init__(parent)
+        self.setStyleSheet(CLAUDE_STYLESHEET)
         self.setWindowTitle("快捷键设置")
         self.setModal(True)
         self._result = config
@@ -293,15 +296,15 @@ class HotkeyDialog(QDialog):
         warnings = [issue.message for issue in issues if not issue.is_error]
         if errors:
             self.issue_label.setText("错误：" + "；".join(errors))
-            self.issue_label.setStyleSheet("color: #B00020;")
+            self.issue_label.setStyleSheet("color: #A33A2B;")
             self.save_button.setEnabled(False)
         elif warnings:
             self.issue_label.setText("提示：" + "；".join(warnings))
-            self.issue_label.setStyleSheet("color: #B26A00;")
+            self.issue_label.setStyleSheet("color: #94631F;")
             self.save_button.setEnabled(True)
         else:
             self.issue_label.setText("快捷键可用。")
-            self.issue_label.setStyleSheet("color: #6B7280;")
+            self.issue_label.setStyleSheet("color: #6F6A61;")
             self.save_button.setEnabled(True)
 
     def _reset_defaults(self) -> None:

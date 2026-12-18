@@ -1,4 +1,4 @@
-"""左侧曲谱、乐器和键位面板。"""
+"""左侧曲谱列表和键位面板。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from pathlib import Path
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QComboBox,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -20,13 +19,12 @@ from PySide6.QtWidgets import (
 
 
 class LibraryPanel(QWidget):
-    """曲谱列表、乐器选择和键位状态。"""
+    """曲谱列表和键位状态。"""
 
     song_selected = Signal(str)
     playlist_changed = Signal()
-    instrument_changed = Signal(str)
     add_requested = Signal()
-    gw2mb_import_requested = Signal()
+    paste_import_requested = Signal()
     edit_keybinds_requested = Signal()
     reload_keybinds_requested = Signal()
     log = Signal(str)
@@ -41,14 +39,12 @@ class LibraryPanel(QWidget):
         self._build()
 
     def _build(self) -> None:
-        """创建三个分组。"""
+        """创建曲谱列表和键位分组。"""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         self._build_playlist_group(layout)
-        self._build_instrument_group(layout)
         self._build_keybind_group(layout)
-        layout.addStretch(1)
 
     def _build_playlist_group(self, layout: QVBoxLayout) -> None:
         """创建曲谱列表。
@@ -64,55 +60,44 @@ class LibraryPanel(QWidget):
         self.playlist.setSelectionMode(
             QAbstractItemView.SelectionMode.SingleSelection
         )
+        # 长文件名用省略号截断，避免出现横向滚动条。
+        self.playlist.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.playlist.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.playlist.setMinimumHeight(220)
         self.playlist.itemSelectionChanged.connect(self._on_selection_changed)
         inner.addWidget(self.playlist, 1)
 
         buttons = QHBoxLayout()
+        buttons.setSpacing(6)
         add_button = QPushButton("添加")
         add_button.clicked.connect(self.add_requested.emit)
-        gw2mb_button = QPushButton("GW2MB")
-        gw2mb_button.setToolTip("从 gw2mb Music Box 归档页面选择导入曲谱")
-        gw2mb_button.clicked.connect(self.gw2mb_import_requested.emit)
+        paste_button = QPushButton("粘贴导入")
+        paste_button.setObjectName("accentButton")
+        paste_button.setToolTip("粘贴 BlishHUD XML 或 gw2mb Music Box 记谱")
+        paste_button.clicked.connect(self.paste_import_requested.emit)
         remove_button = QPushButton("移除")
         remove_button.clicked.connect(self._on_remove_clicked)
+        buttons.addWidget(add_button)
+        buttons.addWidget(paste_button)
+        buttons.addWidget(remove_button)
+        buttons.addStretch(1)
+        inner.addLayout(buttons)
+
+        move_row = QHBoxLayout()
+        move_row.setSpacing(6)
         up_button = QPushButton("上移")
         up_button.clicked.connect(lambda: self._on_move_clicked(-1))
         down_button = QPushButton("下移")
         down_button.clicked.connect(lambda: self._on_move_clicked(1))
-        buttons.addWidget(add_button)
-        buttons.addWidget(gw2mb_button)
-        buttons.addWidget(remove_button)
-        buttons.addWidget(up_button)
-        buttons.addWidget(down_button)
-        inner.addLayout(buttons)
+        move_row.addWidget(up_button)
+        move_row.addWidget(down_button)
+        move_row.addStretch(1)
+        inner.addLayout(move_row)
 
-        layout.addWidget(group)
+        layout.addWidget(group, 1)
         self.playlist_group = group
-
-    def _build_instrument_group(self, layout: QVBoxLayout) -> None:
-        """创建乐器选择。
-
-        Args:
-            layout: 左侧布局。
-        """
-        group = QGroupBox("乐器")
-        inner = QVBoxLayout(group)
-        inner.setSpacing(6)
-
-        self.instrument_combo = QComboBox()
-        self.instrument_combo.currentIndexChanged.connect(
-            self._on_instrument_changed
-        )
-        inner.addWidget(self.instrument_combo)
-
-        self.instrument_info_label = QLabel("")
-        self.instrument_info_label.setObjectName("muted")
-        self.instrument_info_label.setWordWrap(True)
-        inner.addWidget(self.instrument_info_label)
-
-        layout.addWidget(group)
-        self.instrument_group = group
 
     def _build_keybind_group(self, layout: QVBoxLayout) -> None:
         """创建键位状态。
@@ -258,58 +243,8 @@ class LibraryPanel(QWidget):
         self.playlist_changed.emit()
 
     # ------------------------------------------------------------------
-    # 乐器与键位
+    # 键位
     # ------------------------------------------------------------------
-
-    def set_instrument_items(
-        self,
-        items: list[tuple[str, str, str]],
-        selected_id: str,
-    ) -> None:
-        """填充乐器下拉框。
-
-        Args:
-            items: ``(ID, 名称, 提示)`` 列表。
-            selected_id: 要选中的 ID。
-        """
-        self.instrument_combo.blockSignals(True)
-        self.instrument_combo.clear()
-        selected_index = 0
-        for index, (instrument_id, name, tooltip) in enumerate(items):
-            self.instrument_combo.addItem(name, instrument_id)
-            self.instrument_combo.setItemData(
-                index, tooltip, Qt.ItemDataRole.ToolTipRole
-            )
-            if instrument_id == selected_id:
-                selected_index = index
-        self.instrument_combo.setCurrentIndex(selected_index)
-        self.instrument_combo.blockSignals(False)
-
-    def select_instrument(self, instrument_id: str) -> None:
-        """选中指定乐器。
-
-        Args:
-            instrument_id: 乐器 ID。
-        """
-        index = self.instrument_combo.findData(instrument_id)
-        if index >= 0:
-            self.instrument_combo.blockSignals(True)
-            self.instrument_combo.setCurrentIndex(index)
-            self.instrument_combo.blockSignals(False)
-
-    def current_instrument_id(self) -> str:
-        """返回当前乐器 ID。"""
-        return str(self.instrument_combo.currentData() or "")
-
-    def set_instrument_info(self, text: str, tooltip: str) -> None:
-        """更新乐器说明。
-
-        Args:
-            text: 说明文本。
-            tooltip: 悬停提示。
-        """
-        self.instrument_info_label.setText(text)
-        self.instrument_info_label.setToolTip(tooltip)
 
     def set_keybind_texts(self, path_text: str, status_text: str, color: str) -> None:
         """更新键位状态。
@@ -322,13 +257,3 @@ class LibraryPanel(QWidget):
         self.keybind_path_label.setText(path_text)
         self.keybind_status_label.setText(status_text)
         self.keybind_status_label.setStyleSheet(f"color: {color};")
-
-    def _on_instrument_changed(self, _index: int) -> None:
-        """转发乐器变化。
-
-        Args:
-            _index: 下拉框索引。
-        """
-        instrument_id = self.current_instrument_id()
-        if instrument_id:
-            self.instrument_changed.emit(instrument_id)

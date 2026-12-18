@@ -2,17 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QComboBox,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QProgressBar,
     QPushButton,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -26,8 +22,6 @@ class PlaybackPanel(QWidget):
     stop_clicked = Signal()
     preview_clicked = Signal()
     preview_stop_clicked = Signal()
-    analyze_clicked = Signal()
-    recommend_clicked = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """初始化面板。
@@ -56,29 +50,11 @@ class PlaybackPanel(QWidget):
         self.song_title_label.setObjectName("songTitle")
         inner.addWidget(self.song_title_label)
 
-        self.song_info_label = QLabel("从左侧列表选择或添加 MIDI/ABC 曲谱。")
+        self.song_info_label = QLabel("从左侧列表选择或粘贴导入 ABC 曲谱。")
         self.song_info_label.setObjectName("muted")
         self.song_info_label.setWordWrap(True)
         self.song_info_label.setStyleSheet("color: #6B7280;")
         inner.addWidget(self.song_info_label)
-
-        track_row = QHBoxLayout()
-        track_row.addWidget(QLabel("轨道"))
-        self.track_combo = QComboBox()
-        self.track_combo.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
-        )
-        self.track_combo.setEnabled(False)
-        track_row.addWidget(self.track_combo, 1)
-        self.recommend_button = QPushButton("推荐轨道")
-        self.recommend_button.setObjectName("transportButton")
-        self.recommend_button.setToolTip(
-            "逐条轨道分析，推荐最适合当前乐器演奏的轨道"
-        )
-        self.recommend_button.setEnabled(False)
-        self.recommend_button.clicked.connect(self.recommend_clicked.emit)
-        track_row.addWidget(self.recommend_button)
-        inner.addLayout(track_row)
         return group
 
     def _build_transport_group(self) -> QGroupBox:
@@ -94,7 +70,6 @@ class PlaybackPanel(QWidget):
         row = QHBoxLayout()
         self.play_button = QPushButton("播放")
         self.play_button.setObjectName("primaryButton")
-        self.play_button.setMinimumHeight(36)
         self.play_button.clicked.connect(self.play_clicked.emit)
         self.pause_button = QPushButton("暂停")
         self.pause_button.setObjectName("transportButton")
@@ -102,7 +77,6 @@ class PlaybackPanel(QWidget):
         self.pause_button.clicked.connect(self.pause_clicked.emit)
         self.stop_button = QPushButton("停止")
         self.stop_button.setObjectName("dangerButton")
-        self.stop_button.setMinimumHeight(36)
         self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(self.stop_clicked.emit)
         self.preview_button = QPushButton("本地试听")
@@ -111,13 +85,15 @@ class PlaybackPanel(QWidget):
         self.preview_stop_button = QPushButton("停止试听")
         self.preview_stop_button.setEnabled(False)
         self.preview_stop_button.clicked.connect(self.preview_stop_clicked.emit)
-        self.analyze_button = QPushButton("适配分析")
-        self.analyze_button.setObjectName("transportButton")
-        self.analyze_button.setToolTip(
-            "分析当前曲谱在各种移调下的可演奏程度，结果写入日志"
-        )
-        self.analyze_button.setEnabled(False)
-        self.analyze_button.clicked.connect(self.analyze_clicked.emit)
+        # 五个按钮统一尺寸，避免内边距和文字长度不同导致高低宽窄不一。
+        for transport_button in (
+            self.play_button,
+            self.pause_button,
+            self.stop_button,
+            self.preview_button,
+            self.preview_stop_button,
+        ):
+            transport_button.setMinimumSize(90, 38)
         self.time_label = QLabel("00:00 / 00:00")
         self.time_label.setObjectName("muted")
 
@@ -126,7 +102,6 @@ class PlaybackPanel(QWidget):
         row.addWidget(self.stop_button)
         row.addWidget(self.preview_button)
         row.addWidget(self.preview_stop_button)
-        row.addWidget(self.analyze_button)
         row.addStretch(1)
         row.addWidget(self.time_label)
         inner.addLayout(row)
@@ -142,33 +117,6 @@ class PlaybackPanel(QWidget):
         hint.setWordWrap(True)
         inner.addWidget(hint)
         return group
-
-    def set_tracks(self, tracks: Sequence[tuple[int, str, int, int]]) -> None:
-        """填充轨道下拉框。
-
-        Args:
-            tracks: ``(轨道号, 名称, 普通音符数, 鼓音符数)``。
-        """
-        self.track_combo.blockSignals(True)
-        self.track_combo.clear()
-        self.track_combo.addItem("合并全部轨道", None)
-        for index, name, note_count, drum_count in tracks:
-            label = f"[{index}] {name} · 音符 {note_count}"
-            if drum_count:
-                label += f" · 鼓 {drum_count}"
-            self.track_combo.addItem(label, index)
-        self.track_combo.setCurrentIndex(0)
-        self.track_combo.blockSignals(False)
-        self.track_combo.setEnabled(bool(tracks))
-
-    def current_track(self) -> int | None:
-        """返回当前轨道。
-
-        Returns:
-            轨道编号；合并全部轨道时返回 None。
-        """
-        data = self.track_combo.currentData()
-        return None if data is None else int(data)
 
     def set_song(self, title: str, info: str, tooltip: str) -> None:
         """设置曲谱信息。
@@ -198,12 +146,8 @@ class PlaybackPanel(QWidget):
         """清空曲谱信息。"""
         self.song_title_label.setText("未选择曲谱")
         self.song_title_label.setToolTip("")
-        self.song_info_label.setText("从左侧列表选择或添加 MIDI/ABC 曲谱。")
+        self.song_info_label.setText("从左侧列表选择或粘贴导入 ABC 曲谱。")
         self.song_info_label.setStyleSheet("color: #6B7280;")
-        self.track_combo.blockSignals(True)
-        self.track_combo.clear()
-        self.track_combo.blockSignals(False)
-        self.track_combo.setEnabled(False)
         self.reset_progress()
 
     def set_total(self, seconds: float) -> None:
@@ -238,7 +182,7 @@ class PlaybackPanel(QWidget):
         self.time_label.setText("00:00 / 00:00")
 
     def set_state(self, active: bool, playable: bool, keybind_ok: bool) -> None:
-        """更新按钮和轨道可用状态。
+        """更新按钮可用状态。
 
         Args:
             active: 是否正在播放。
@@ -248,11 +192,6 @@ class PlaybackPanel(QWidget):
         self.play_button.setEnabled(not active and playable and keybind_ok)
         self.pause_button.setEnabled(active)
         self.stop_button.setEnabled(active)
-        self.analyze_button.setEnabled(not active and playable)
-        self.recommend_button.setEnabled(not active and playable)
-        self.track_combo.setEnabled(
-            not active and self.track_combo.count() > 0
-        )
 
     def set_pause_text(self, paused: bool) -> None:
         """更新暂停按钮文本。

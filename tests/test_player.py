@@ -15,7 +15,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from core.instrument import load_profiles  # noqa: E402
+from core import harp  # noqa: E402
 from core.keybinds import KeyBindings  # noqa: E402
 from core.keys import KeyChord  # noqa: E402
 from core.playback import PlaybackPlan, ScheduledNote  # noqa: E402
@@ -105,8 +105,7 @@ class PlayerTests(unittest.TestCase):
     """播放器测试。"""
 
     def setUp(self) -> None:
-        """准备乐器、键位和播放器。"""
-        self.profile = load_profiles()["c_major"]
+        """准备键位和播放器。"""
         self.keybinds = KeyBindings.defaults()
         self.backend = RecordingBackend()
         self.config = PlayerConfig(
@@ -136,7 +135,6 @@ class PlayerTests(unittest.TestCase):
         return Player(
             backend or self.backend,
             self.keybinds,
-            self.profile,
             self.config,
             progress_callback=progress_callback,
         )
@@ -214,58 +212,11 @@ class PlayerTests(unittest.TestCase):
             allow_any_window=True,
             verbose=False,
         )
-        player = Player(self.backend, self.keybinds, self.profile, config)
+        player = Player(self.backend, self.keybinds, config)
         report = player.play(make_plan([scheduled(0.0, 0, ("note_1",))]))
         self.assertEqual(report.played, 1)
         down_taps = [call for call in self.backend.calls if call == ("tap", "9")]
-        self.assertEqual(len(down_taps), self.profile.octave_count)
-
-    def test_flute_octave_toggle_and_stop_key(self) -> None:
-        """长笛应使用单键切换八度，并在结束时发送停止键。"""
-        profile = load_profiles()["e_major_flute"]
-        config = PlayerConfig(
-            countdown_seconds=0,
-            startup_delay_ms=0,
-            switch_hold_ms=5,
-            switch_gap_ms=5,
-            reset_octave=True,
-            allow_any_window=True,
-            verbose=False,
-        )
-        player = Player(self.backend, self.keybinds, profile, config)
-        plan = make_plan(
-            [
-                scheduled(0.0, 0, ("note_1",)),
-                scheduled(0.03, 1, ("note_1",)),
-            ]
-        )
-        report = player.play(plan)
-
-        self.assertEqual(report.played, 2)
-        toggle_index = self.backend.calls.index(("tap", "9"))
-        second_press = self.backend.calls.index(("press", "1"), toggle_index)
-        self.assertLess(toggle_index, second_press)
-        self.assertEqual(self.backend.calls[-1], ("tap", "0"))
-        self.assertEqual(report.errors, [])
-
-    def test_piano_resets_with_configured_taps(self) -> None:
-        """分层乐器应按 reset_taps 发送重置按键。"""
-        profile = load_profiles()["gw2_piano"]
-        config = PlayerConfig(
-            countdown_seconds=0,
-            startup_delay_ms=0,
-            switch_hold_ms=5,
-            switch_gap_ms=5,
-            reset_octave=True,
-            allow_any_window=True,
-            verbose=False,
-        )
-        backend = RecordingBackend()
-        player = Player(backend, self.keybinds, profile, config)
-        report = player.play(make_plan([scheduled(0.0, 0, ("note_1",))]))
-        self.assertEqual(report.played, 1)
-        down_taps = [call for call in backend.calls if call == ("tap", "9")]
-        self.assertEqual(len(down_taps), 4)
+        self.assertEqual(len(down_taps), harp.OCTAVE_COUNT)
 
     def test_stop_during_countdown(self) -> None:
         """倒计时期间急停应尽快结束。"""
@@ -278,7 +229,7 @@ class PlayerTests(unittest.TestCase):
             allow_any_window=True,
             verbose=False,
         )
-        player = Player(self.backend, self.keybinds, self.profile, config)
+        player = Player(self.backend, self.keybinds, config)
         result: list[object] = []
 
         def run() -> None:

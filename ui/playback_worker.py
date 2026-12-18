@@ -1,6 +1,6 @@
 """PySide6 后台播放 worker。
 
-MIDI 解析、编曲和映射全部在工作线程中完成，避免阻塞界面。
+曲谱解析、和弦分组和键位映射全部在工作线程中完成，避免阻塞界面。
 播放器继续使用 core.player，本身已经是线程安全的暂停/停止模型。
 """
 
@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
-from core.instrument import InstrumentProfile
+from core import harp
 from core.key_log import KeyLogError, KeyLogWriter, LoggingBackend, describe_chord
 from core.keybinds import KeyBindings
 from core.keys import KeyChordError, parse_chord
@@ -29,10 +29,9 @@ BackendFactory = Callable[[], InputBackend]
 
 @dataclass(frozen=True)
 class PlaybackRequest:
-    """一次 MIDI 播放请求。"""
+    """一次播放请求。"""
 
-    midi_path: Path
-    profile: InstrumentProfile
+    song_path: Path
     keybinds: KeyBindings
     pipeline_settings: PipelineSettings
     player_config: PlayerConfig
@@ -46,7 +45,6 @@ class PlaybackRequest:
 class ScaleTestRequest:
     """音阶测试请求，用于校准最小间隔和按住时长。"""
 
-    profile: InstrumentProfile
     keybinds: KeyBindings
     player_config: PlayerConfig
     min_interval_ms: int = 60
@@ -67,7 +65,6 @@ class _PlayerWorker(QObject):
 
     def __init__(
         self,
-        profile: InstrumentProfile,
         keybinds: KeyBindings,
         player_config: PlayerConfig,
         enable_hotkeys: bool,
@@ -80,7 +77,6 @@ class _PlayerWorker(QObject):
         """初始化 worker。
 
         Args:
-            profile: 乐器配置。
             keybinds: 键位配置。
             player_config: 播放器参数。
             enable_hotkeys: 是否注册全局热键。
@@ -88,10 +84,9 @@ class _PlayerWorker(QObject):
             stop_hotkey: 急停热键。
             backend_factory: 输入后端工厂，测试时可注入假后端。
             key_log_path: 按键日志路径；为 None 时不记录。
-            key_log_source: 日志头部中的来源说明（曲谱路径或测试名称）。
+            key_log_source: 日志头部中的来源说明。
         """
         super().__init__()
-        self._profile = profile
         self._keybinds = keybinds
         self._player_config = player_config
         self._enable_hotkeys = enable_hotkeys
@@ -158,7 +153,6 @@ class _PlayerWorker(QObject):
             player = Player(
                 backend,
                 self._keybinds,
-                self._profile,
                 self._player_config,
                 progress_callback=lambda current, total, played: self.progress.emit(
                     current, total, played
@@ -206,10 +200,9 @@ class _PlayerWorker(QObject):
 
         header = [
             f"来源: {self._key_log_source or '未知'}",
-            f"乐器: {self._profile.name} id={self._profile.instrument_id} "
-            f"root={self._profile.root_midi_note} "
-            f"octaves={self._profile.octave_count} "
-            f"octave_mode={self._profile.octave_mode}",
+            f"乐器: {harp.NAME} id={harp.INSTRUMENT_ID} "
+            f"root={harp.ROOT_MIDI_NOTE} octaves={harp.OCTAVE_COUNT} "
+            f"start_octave={harp.START_OCTAVE}",
             f"时间表: {len(plan.notes)} 个音符，时长 {plan.duration:.3f}s",
         ]
         for function, chord in self._keybinds.items():
@@ -258,7 +251,7 @@ class _PlayerWorker(QObject):
 
 
 class PlaybackWorker(_PlayerWorker):
-    """解析 MIDI 并播放的 worker。"""
+    """解析曲谱并播放的 worker。"""
 
     prepared = Signal(object)
 
@@ -274,7 +267,6 @@ class PlaybackWorker(_PlayerWorker):
             backend_factory: 输入后端工厂。
         """
         super().__init__(
-            request.profile,
             request.keybinds,
             request.player_config,
             request.enable_hotkeys,
@@ -282,17 +274,16 @@ class PlaybackWorker(_PlayerWorker):
             request.stop_hotkey,
             backend_factory,
             key_log_path=request.key_log_path,
-            key_log_source=str(request.midi_path),
+            key_log_source=str(request.song_path),
         )
         self._request = request
 
     def run(self) -> None:
         """在工作线程中执行解析、映射和播放。"""
         try:
-            self.log.emit(f"正在解析 {self._request.midi_path}...")
+            self.log.emit(f"正在解析 {self._request.song_path}...")
             result: PipelineResult = load_and_build(
-                self._request.midi_path,
-                self._request.profile,
+                self._request.song_path,
                 self._request.pipeline_settings,
             )
             self.prepared.emit(result)
@@ -319,7 +310,6 @@ class ScaleTestWorker(_PlayerWorker):
             backend_factory: 输入后端工厂。
         """
         super().__init__(
-            request.profile,
             request.keybinds,
             request.player_config,
             request.enable_hotkeys,
@@ -350,7 +340,7 @@ class ScaleTestWorker(_PlayerWorker):
         """
         interval_ms = max(self._request.min_interval_ms, self._request.hold_ms + 1)
         interval = interval_ms / 1000.0
-        octave = self._profile.start_octave
+        octave = harp.START_OCTAVE
         notes = tuple(
             ScheduledNote(
                 time=round(index * interval, 6),

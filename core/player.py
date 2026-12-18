@@ -1,13 +1,12 @@
-"""演奏状态机与调度执行。
+"""竖琴演奏状态机与调度执行。
 
 播放器负责:
     - 倒计时和前台窗口检查。
-    - 八度重置/切换。
+    - 播放前重置八度。
     - 按时间表按下和释放功能键。
     - 暂停、继续、急停和异常释放。
 
-它不解析 MIDI，也不做音高映射；这些由 core.midi_parser、core.arranger、
-core.mapper 和 core.playback 完成。
+它不做音高映射；映射由 core.mapper 完成。
 """
 
 from __future__ import annotations
@@ -18,7 +17,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from core.instrument import InstrumentProfile
+from core import harp
 from core.key_log import KeyLogError, KeyLogWriter
 from core.keybinds import FUNCTIONS, KeyBindings
 from core.playback import PlaybackPlan, ScheduledNote
@@ -78,13 +77,12 @@ class PlaybackReport:
 
 
 class Player:
-    """按时间表演奏的播放器。"""
+    """按时间表演奏竖琴的播放器。"""
 
     def __init__(
         self,
         backend: InputBackend,
         keybinds: KeyBindings,
-        profile: InstrumentProfile,
         config: PlayerConfig | None = None,
         progress_callback: ProgressCallback | None = None,
         log_callback: LogCallback | None = None,
@@ -95,7 +93,6 @@ class Player:
         Args:
             backend: 键盘输入后端。
             keybinds: 用户键位配置。
-            profile: 乐器配置。
             config: 播放参数。
             progress_callback: 每个音符后的进度回调。
             log_callback: 日志回调；提供时替代控制台输出。
@@ -106,7 +103,6 @@ class Player:
         """
         self._backend = backend
         self._keybinds = keybinds
-        self._profile = profile
         self._config = config or PlayerConfig()
         self._stop_event = threading.Event()
         self._pause_event = threading.Event()
@@ -114,7 +110,7 @@ class Player:
         self._paused_total = 0.0
         self._pause_started_at: float | None = None
         self._pause_count = 0
-        self._current_octave = profile.start_octave
+        self._current_octave = harp.START_OCTAVE
         self._playing = False
         self._report = PlaybackReport()
         self._progress_callback = progress_callback
@@ -174,7 +170,6 @@ class Player:
 
         self._reset_state()
         started_at = time.perf_counter()
-        timeline_start = 0.0
 
         try:
             if not plan.notes:
@@ -209,9 +204,8 @@ class Player:
             self._trace(
                 "PLAY_START",
                 f"notes={len(plan.notes)} duration={plan.duration:.3f}s "
-                f"instrument={self._profile.instrument_id} "
-                f"octave_mode={self._profile.octave_mode} "
-                f"start_octave={self._profile.start_octave}",
+                f"instrument={harp.INSTRUMENT_ID} "
+                f"start_octave={harp.START_OCTAVE}",
             )
             self._emit_progress(0.0, plan.duration, 0)
             for note in plan.notes:
@@ -225,8 +219,6 @@ class Player:
                 self._backend.release_all()
             except Exception as exc:  # noqa: BLE001
                 self._report.errors.append(f"释放按键失败: {exc}")
-            if self._report.played > 0:
-                self._send_stop_key()
             self._report.stopped = self._stop_event.is_set()
             self._report.paused_count = self._pause_count
             self._report.elapsed = time.perf_counter() - started_at
@@ -253,7 +245,7 @@ class Player:
         self._paused_total = 0.0
         self._pause_started_at = None
         self._pause_count = 0
-        self._current_octave = self._profile.start_octave
+        self._current_octave = harp.START_OCTAVE
         self._report = PlaybackReport()
 
     def _run_countdown(self) -> bool:
@@ -277,27 +269,9 @@ class Player:
         Returns:
             未被停止时返回 True。
         """
-        if self._profile.octave_mode == "toggle":
-            self._current_octave = self._profile.start_octave
-            self._trace(
-                "PREPARE_OCTAVE",
-                f"assume={self._current_octave} reason=toggle_no_reset",
-            )
-            self._log(
-                "长笛使用单键切换八度，跳过八度重置；"
-                f"假设当前为八度 {self._current_octave}。"
-                "播放前请重新装备长笛，确保八度状态正确。"
-            )
-            return True
-
         if self._config.reset_octave:
-            down_chord = self._chords["octave_down"]
-            reset_taps = (
-                self._profile.reset_taps
-                if self._profile.reset_taps is not None
-                else self._profile.octave_count
-            )
-            for _index in range(max(1, reset_taps)):
+            down_chord = self._chords[harp.OCTAVE_DOWN_FUNCTION]
+            for _index in range(harp.OCTAVE_COUNT):
                 if self._stop_event.is_set():
                     return False
                 self._backend.tap(down_chord, self._config.switch_hold_ms)
@@ -307,13 +281,13 @@ class Player:
             self._trace("PREPARE_OCTAVE", "reset_to=0")
             self._log("八度重置到 0")
         else:
-            self._current_octave = self._profile.start_octave
+            self._current_octave = harp.START_OCTAVE
             self._trace(
                 "PREPARE_OCTAVE",
                 f"assume={self._current_octave} reason=no_reset",
             )
             self._log(
-                f"假设乐器处于八度 {self._current_octave}；"
+                f"假设竖琴处于八度 {self._current_octave}；"
                 "如果手动切换过八度，请重新装备乐器或启用八度重置"
             )
         return True
@@ -322,9 +296,7 @@ class Player:
         """等待并演奏一个音符组。
 
         八度切换在等待计划时间之前完成：切换本身要按住按键再留出间隔，
-        约需 70ms，若放在计划时间之后执行会让音符整体迟到。进入本方法时
-        上一个音符已经释放，提前切换不会打断它，也能给游戏留出足够的
-        响应时间。
+        约需 70ms，若放在计划时间之后执行会让音符整体迟到。
 
         Args:
             note: 时间表音符。
@@ -335,7 +307,6 @@ class Player:
         """
         base_deadline = timeline_start + note.time
 
-        # 先确认前台窗口并完成八度切换，再等待音符计划时间。
         if not self._ensure_focus_or_pause():
             return False
         if not self._set_octave(note.octave):
@@ -344,7 +315,6 @@ class Player:
         if not self._wait_for_deadline(base_deadline):
             return False
 
-        # 等待期间窗口可能失焦，发送前再确认一次。
         if not self._ensure_focus_or_pause():
             return False
 
@@ -429,14 +399,15 @@ class Player:
         Returns:
             未被停止时返回 True。
         """
-        target = max(0, min(target, self._profile.octave_count - 1))
+        target = max(0, min(target, harp.OCTAVE_COUNT - 1))
         if target == self._current_octave:
             return True
 
-        if self._profile.octave_mode == "toggle":
-            return self._set_octave_toggle(target)
-
-        function_id = "octave_up" if target > self._current_octave else "octave_down"
+        function_id = (
+            harp.OCTAVE_UP_FUNCTION
+            if target > self._current_octave
+            else harp.OCTAVE_DOWN_FUNCTION
+        )
         chord = self._chords[function_id]
         step = 1 if target > self._current_octave else -1
 
@@ -457,55 +428,6 @@ class Player:
                 return False
         return True
 
-    def _set_octave_toggle(self, target: int) -> bool:
-        """使用单键切换八度（长笛模式）。
-
-        Args:
-            target: 目标八度。
-
-        Returns:
-            未被停止时返回 True。
-        """
-        chord = self._chords["octave_toggle"]
-        steps = abs(target - self._current_octave)
-        for _index in range(steps):
-            if self._stop_event.is_set():
-                return False
-            if self._pause_event.is_set() and not self._handle_pause():
-                return False
-            previous_octave = self._current_octave
-            self._backend.tap(chord, self._config.switch_hold_ms)
-            # 当前只支持两个八度的长笛，单次按键翻转八度。
-            self._current_octave = 1 - self._current_octave
-            self._trace(
-                "OCTAVE",
-                f"{previous_octave}->{self._current_octave} "
-                f"via=octave_toggle target={target}",
-            )
-            if not self._sleep_with_stop(self._config.switch_gap_ms / 1000.0):
-                return False
-        if self._current_octave != target:
-            self._log(f"[警告] 单键八度切换未达到目标八度 {target}")
-            self._trace(
-                "OCTAVE_WARN",
-                f"actual={self._current_octave} target={target}",
-            )
-            self._current_octave = target
-        return True
-
-    def _send_stop_key(self) -> None:
-        """发送长笛的停止演奏键。"""
-        if not self._profile.has_stop_key:
-            return
-        chord = self._chords.get("stop_playing")
-        if chord is None:
-            return
-        self._trace("STOP_KEY", "stop_playing")
-        try:
-            self._backend.tap(chord, self._config.switch_hold_ms)
-        except Exception as exc:  # noqa: BLE001 - 收尾阶段不能中断
-            self._report.errors.append(f"发送停止演奏键失败: {exc}")
-
     def _handle_pause(self) -> bool:
         """处理暂停，直到继续或停止。
 
@@ -517,7 +439,6 @@ class Player:
             self._pause_count += 1
             self._trace("PAUSE", f"count={self._pause_count}")
             self._backend.release_all()
-            self._send_stop_key()
             self._log("已暂停。按暂停热键继续，按急停热键停止。")
 
         while self._pause_event.is_set():
@@ -590,20 +511,9 @@ class Player:
         """
         pitches: list[int] = []
         for function_id in note.functions:
-            try:
-                if function_id.startswith("note_"):
-                    degree = int(function_id.split("_", 1)[1]) - 1
-                    offset = self._profile.scale_offsets[degree]
-                elif function_id.startswith("accidental_"):
-                    index = int(function_id.split("_", 1)[1]) - 1
-                    offset = self._profile.accidental_offsets[index]
-                else:
-                    continue
-            except (IndexError, ValueError):
-                continue
-            pitches.append(
-                self._profile.root_midi_note + note.octave * 12 + offset
-            )
+            pitch = harp.pitch_for(note.octave, function_id)
+            if pitch is not None:
+                pitches.append(pitch)
         return pitches
 
     def _emit_progress(self, current: float, total: float, played: int) -> None:

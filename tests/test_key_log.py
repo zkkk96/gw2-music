@@ -14,7 +14,6 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from core.instrument import load_profiles  # noqa: E402
 from core.key_log import (  # noqa: E402
     KeyLogWriter,
     LoggingBackend,
@@ -114,7 +113,7 @@ class LoggingBackendTests(unittest.TestCase):
 
         text = self.path.read_text(encoding="utf-8")
         self.assertIn("TAP", text)
-        self.assertIn("9 [octave_down/octave_toggle]", text)
+        self.assertIn("9 [octave_down]", text)
         self.assertIn("hold=30ms", text)
 
     def test_forwards_release_all(self) -> None:
@@ -135,7 +134,6 @@ class PlayerKeyLogTests(unittest.TestCase):
         """准备乐器、键位和参数。"""
         self._temp = tempfile.TemporaryDirectory()
         self.path = Path(self._temp.name) / "play.log"
-        self.profile = load_profiles()["c_major"]
         self.keybinds = KeyBindings.defaults()
         self.backend = _RecordingBackend()
         self.config = PlayerConfig(
@@ -158,7 +156,6 @@ class PlayerKeyLogTests(unittest.TestCase):
         player = Player(
             self.backend,
             self.keybinds,
-            self.profile,
             self.config,
             key_log=writer,
         )
@@ -195,7 +192,6 @@ class PlayerKeyLogTests(unittest.TestCase):
         player = Player(
             self.backend,
             self.keybinds,
-            self.profile,
             self.config,
             key_log=writer,
         )

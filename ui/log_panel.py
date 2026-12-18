@@ -31,7 +31,7 @@ class LogPanel(QGroupBox):
         self.view.setObjectName("logView")
         self.view.setReadOnly(True)
         self.view.setMaximumBlockCount(2000)
-        self.view.setMinimumHeight(120)
+        self.view.setMinimumHeight(90)
         layout.addWidget(self.view, 1)
 
         button_row = QHBoxLayout()

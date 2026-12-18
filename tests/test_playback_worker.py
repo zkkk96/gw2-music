@@ -18,11 +18,9 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 try:
-    import mido
     from PySide6.QtWidgets import QApplication
 
-    from core.arranger import ArrangeSettings
-    from core.instrument import load_profiles
+    from core.chords import GroupSettings
     from core.keybinds import KeyBindings
     from core.keys import KeyChord
     from core.pipeline import PipelineSettings
@@ -69,29 +67,6 @@ class FakeBackend:
         self.closed = True
 
 
-def _write_midi(path: Path) -> None:
-    """写入短 MIDI。
-
-    Args:
-        path: 输出路径。
-    """
-    midi = mido.MidiFile(type=1, ticks_per_beat=480)
-    meta = mido.MidiTrack()
-    meta.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(120), time=0))
-    midi.tracks.append(meta)
-    track = mido.MidiTrack()
-    track.append(mido.MetaMessage("track_name", name="Test", time=0))
-    for pitch in (60, 64, 67):
-        track.append(
-            mido.Message("note_on", note=pitch, velocity=100, channel=0, time=0)
-        )
-        track.append(
-            mido.Message("note_off", note=pitch, velocity=0, channel=0, time=480)
-        )
-    midi.tracks.append(track)
-    midi.save(path)
-
-
 @unittest.skipIf(_IMPORT_ERROR is not None, f"依赖未安装: {_IMPORT_ERROR}")
 class PlaybackWorkerTests(unittest.TestCase):
     """播放 worker 测试。"""
@@ -100,14 +75,16 @@ class PlaybackWorkerTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         """创建 QApplication 和公共配置。"""
         cls.app = QApplication.instance() or QApplication([])
-        cls.profile = load_profiles()["c_major"]
         cls.keybinds = KeyBindings.defaults()
 
     def setUp(self) -> None:
-        """创建临时 MIDI 和假后端。"""
+        """创建临时 ABC 和假后端。"""
         self.temp_dir = tempfile.TemporaryDirectory()
-        self.midi_path = Path(self.temp_dir.name) / "test.mid"
-        _write_midi(self.midi_path)
+        self.abc_path = Path(self.temp_dir.name) / "test.abc"
+        self.abc_path.write_text(
+            "X:1\nT:Test\nL:1/4\nQ:1/4=120\nK:C\nC E G c|\n",
+            encoding="utf-8",
+        )
         self.backend = FakeBackend()
 
     def tearDown(self) -> None:
@@ -126,15 +103,14 @@ class PlaybackWorkerTests(unittest.TestCase):
             verbose=False,
         )
 
-    def _playback_request(self) -> PlaybackRequest:
+    def _playback_request(self, song_path: Path | None = None) -> PlaybackRequest:
         """构造播放请求。"""
         return PlaybackRequest(
-            midi_path=self.midi_path,
-            profile=self.profile,
+            song_path=song_path or self.abc_path,
             keybinds=self.keybinds,
             pipeline_settings=PipelineSettings(
+                group=GroupSettings(),
                 initial_octave=1,
-                arrange=ArrangeSettings(auto_transpose=False),
                 playback=PlaybackSettings(min_interval_ms=20, hold_ms=5),
             ),
             player_config=self._player_config(),
@@ -153,7 +129,9 @@ class PlaybackWorkerTests(unittest.TestCase):
         failures: list[str] = []
         logs: list[str] = []
         worker.prepared.connect(prepared.append)
-        worker.progress.connect(lambda current, total, played: progress.append((current, total, played)))
+        worker.progress.connect(
+            lambda current, total, played: progress.append((current, total, played))
+        )
         worker.finished.connect(finished.append)
         worker.failed.connect(failures.append)
         worker.log.connect(logs.append)
@@ -169,33 +147,22 @@ class PlaybackWorkerTests(unittest.TestCase):
         self.assertTrue(self.backend.closed)
         self.assertTrue(logs)
 
-    def test_invalid_midi_reports_failure(self) -> None:
+    def test_invalid_song_reports_failure(self) -> None:
         """损坏文件应通过 failed 信号报告。"""
-        request = self._playback_request()
-        broken_path = Path(self.temp_dir.name) / "broken.mid"
-        broken_path.write_text("not midi", encoding="utf-8")
-        request = PlaybackRequest(
-            midi_path=broken_path,
-            profile=request.profile,
-            keybinds=request.keybinds,
-            pipeline_settings=request.pipeline_settings,
-            player_config=request.player_config,
-            enable_hotkeys=False,
+        broken_path = Path(self.temp_dir.name) / "broken.abc"
+        broken_path.write_bytes(b"\xff\xfe\x00")
+        worker = PlaybackWorker(
+            self._playback_request(broken_path),
+            backend_factory=lambda: self.backend,
         )
-        worker = PlaybackWorker(request, backend_factory=lambda: self.backend)
         failures: list[str] = []
-
-        def record_failure(message: str) -> None:
-            failures.append(message)
-
-        worker.failed.connect(record_failure)
+        worker.failed.connect(failures.append)
         worker.run()
         self.assertTrue(failures)
 
     def test_scale_test_worker(self) -> None:
         """音阶测试应发送 8 个音阶音。"""
         request = ScaleTestRequest(
-            profile=self.profile,
             keybinds=self.keybinds,
             player_config=self._player_config(),
             min_interval_ms=20,

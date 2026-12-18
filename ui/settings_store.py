@@ -27,7 +27,7 @@ class WindowSettings:
         main_splitter: QSplitter,
         right_splitter: QSplitter,
         options: OptionsPanel,
-    ) -> tuple[str, str]:
+    ) -> str:
         """恢复窗口布局和参数。
 
         Args:
@@ -37,7 +37,7 @@ class WindowSettings:
             options: 参数面板。
 
         Returns:
-            ``(上次目录, 保存的乐器 ID)``。
+            上次使用的目录。
         """
         geometry = self._settings.value("window/geometry")
         if geometry is not None:
@@ -59,9 +59,6 @@ class WindowSettings:
         options.tempo_spin.setValue(
             float(self._settings.value("options/tempo", 1.0))
         )
-        options.transpose_spin.setValue(
-            int(self._settings.value("options/transpose", 0))
-        )
         options.min_interval_spin.setValue(
             int(self._settings.value("options/min_interval", 60))
         )
@@ -77,16 +74,6 @@ class WindowSettings:
         options.latency_spin.setValue(
             int(self._settings.value("options/latency", 0))
         )
-        options.auto_transpose_check.setChecked(
-            self._read_bool("options/auto_transpose", True)
-        )
-        options.fold_check.setChecked(self._read_bool("options/fold", True))
-        options.single_octave_check.setChecked(
-            self._read_bool("options/single_octave", False)
-        )
-        options.melody_check.setChecked(
-            self._read_bool("options/melody", False)
-        )
         options.octave_reset_check.setChecked(
             self._read_bool("options/octave_reset", True)
         )
@@ -97,9 +84,7 @@ class WindowSettings:
             self._read_bool("options/hotkeys", True)
         )
 
-        last_dir = str(self._settings.value("files/last_dir", str(Path.home())))
-        instrument_id = str(self._settings.value("instrument/id", "c_major"))
-        return last_dir, instrument_id
+        return str(self._settings.value("files/last_dir", str(Path.home())))
 
     def save(
         self,
@@ -107,7 +92,6 @@ class WindowSettings:
         main_splitter: QSplitter,
         right_splitter: QSplitter,
         options: OptionsPanel,
-        instrument_id: str,
         playlist_paths: list[str],
         last_dir: str,
     ) -> None:
@@ -118,7 +102,6 @@ class WindowSettings:
             main_splitter: 左右分割器。
             right_splitter: 右侧上下分割器。
             options: 参数面板。
-            instrument_id: 当前乐器 ID。
             playlist_paths: 曲谱路径列表。
             last_dir: 文件对话框上次目录。
         """
@@ -129,11 +112,7 @@ class WindowSettings:
         self._settings.setValue(
             "window/right_splitter", right_splitter.saveState()
         )
-        self._settings.setValue("instrument/id", instrument_id)
         self._settings.setValue("options/tempo", options.tempo_spin.value())
-        self._settings.setValue(
-            "options/transpose", options.transpose_spin.value()
-        )
         self._settings.setValue(
             "options/min_interval", options.min_interval_spin.value()
         )
@@ -146,16 +125,6 @@ class WindowSettings:
         )
         self._settings.setValue(
             "options/latency", options.latency_spin.value()
-        )
-        self._settings.setValue(
-            "options/auto_transpose", options.auto_transpose_check.isChecked()
-        )
-        self._settings.setValue("options/fold", options.fold_check.isChecked())
-        self._settings.setValue(
-            "options/single_octave", options.single_octave_check.isChecked()
-        )
-        self._settings.setValue(
-            "options/melody", options.melody_check.isChecked()
         )
         self._settings.setValue(
             "options/octave_reset", options.octave_reset_check.isChecked()

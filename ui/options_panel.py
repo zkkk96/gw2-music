@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 
 
 class OptionsPanel(QGroupBox):
-    """速度、移调、间隔、复音和开关参数。"""
+    """速度、间隔、复音和播放开关。"""
 
     test_scale_requested = Signal()
     hotkey_requested = Signal()
@@ -43,7 +43,7 @@ class OptionsPanel(QGroupBox):
         self._add_options(grid)
         self._add_flags(grid)
         self._add_test_row(grid)
-        for column in (1, 3, 5, 7):
+        for column in (1, 3, 5):
             grid.setColumnStretch(column, 1)
 
     def _create_spins(self) -> None:
@@ -54,11 +54,6 @@ class OptionsPanel(QGroupBox):
         self.tempo_spin.setDecimals(2)
         self.tempo_spin.setValue(1.0)
         self.tempo_spin.setSuffix(" x")
-
-        self.transpose_spin = QSpinBox()
-        self.transpose_spin.setRange(-24, 24)
-        self.transpose_spin.setValue(0)
-        self.transpose_spin.setSuffix(" 半音")
 
         self.min_interval_spin = QSpinBox()
         self.min_interval_spin.setRange(20, 1000)
@@ -88,7 +83,6 @@ class OptionsPanel(QGroupBox):
 
         for spin in (
             self.tempo_spin,
-            self.transpose_spin,
             self.min_interval_spin,
             self.hold_spin,
             self.polyphony_spin,
@@ -106,9 +100,8 @@ class OptionsPanel(QGroupBox):
             grid: 参数网格。
         """
         self._add_option(grid, 0, 0, "速度", self.tempo_spin)
-        self._add_option(grid, 0, 1, "移调", self.transpose_spin)
-        self._add_option(grid, 0, 2, "最小间隔", self.min_interval_spin)
-        self._add_option(grid, 0, 3, "按住时长", self.hold_spin)
+        self._add_option(grid, 0, 1, "最小间隔", self.min_interval_spin)
+        self._add_option(grid, 0, 2, "按住时长", self.hold_spin)
         self._add_option(grid, 1, 0, "复音上限", self.polyphony_spin)
         self._add_option(grid, 1, 1, "倒计时", self.countdown_spin)
         self._add_option(grid, 1, 2, "延迟偏移", self.latency_spin)
@@ -119,20 +112,10 @@ class OptionsPanel(QGroupBox):
         Args:
             grid: 参数网格。
         """
-        self.auto_transpose_check = QCheckBox("自动移调")
-        self.auto_transpose_check.setChecked(True)
-        self.fold_check = QCheckBox("音域折返")
-        self.fold_check.setChecked(True)
-        self.single_octave_check = QCheckBox("单八度")
-        self.melody_check = QCheckBox("只保留旋律")
-        self.melody_check.setToolTip(
-            "合并多轨后每个时刻只保留最高音，适合钢琴等单音层乐器。"
-        )
         self.octave_reset_check = QCheckBox("播放前重置八度")
         self.octave_reset_check.setChecked(True)
         self.octave_reset_check.setToolTip(
-            "标准乐器会按配置次数发送降八度重置，分层乐器会多按一次进入音阶层；"
-            "长笛使用 9 切换八度，请在播放前重新装备长笛。"
+            "播放前连按三次降八度，确保从最低八度开始。"
         )
         self.allow_any_check = QCheckBox("允许非游戏窗口")
         self.allow_any_check.setToolTip("测试用：按键会发送到当前前台窗口。")
@@ -141,17 +124,13 @@ class OptionsPanel(QGroupBox):
 
         flags = QHBoxLayout()
         for checkbox in (
-            self.auto_transpose_check,
-            self.fold_check,
-            self.single_octave_check,
-            self.melody_check,
             self.octave_reset_check,
             self.allow_any_check,
             self.hotkeys_check,
         ):
             flags.addWidget(checkbox)
         flags.addStretch(1)
-        grid.addLayout(flags, 2, 0, 1, 8)
+        grid.addLayout(flags, 2, 0, 1, 6)
 
     def _add_test_row(self, grid: QGridLayout) -> None:
         """创建音阶测试按钮。
@@ -170,7 +149,7 @@ class OptionsPanel(QGroupBox):
         row.addWidget(self.hotkey_button)
         row.addWidget(hint)
         row.addStretch(1)
-        grid.addLayout(row, 3, 0, 1, 8)
+        grid.addLayout(row, 3, 0, 1, 6)
 
     @staticmethod
     def _add_option(
@@ -185,7 +164,7 @@ class OptionsPanel(QGroupBox):
         Args:
             grid: 参数网格。
             row: 行号。
-            column: 列组号（0-3）。
+            column: 列组号（0-2）。
             label_text: 标签文本。
             widget: 输入控件。
         """

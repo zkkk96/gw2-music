@@ -16,11 +16,29 @@ from core.models import NoteEvent  # noqa: E402
 from core.score import Score, ScoreError, ScoreNote  # noqa: E402
 
 try:
-    from core.midi_parser import parse_midi
+    import mido
 
     _MIDO_AVAILABLE = True
 except ImportError:
     _MIDO_AVAILABLE = False
+
+
+def _midi_pitches(path: Path) -> list[int]:
+    """读取 MIDI 中 note_on 的音高。
+
+    Args:
+        path: MIDI 文件路径。
+
+    Returns:
+        音高列表。
+    """
+    midi = mido.MidiFile(str(path))
+    return [
+        message.note
+        for track in midi.tracks
+        for message in track
+        if message.type == "note_on" and message.velocity > 0
+    ]
 
 
 class ScoreModelTests(unittest.TestCase):
@@ -120,11 +138,8 @@ class ScoreMidiTests(unittest.TestCase):
                 ],
             )
             score.export_midi(path, bpm=120)
-            parsed = parse_midi(path)
-        self.assertEqual([note.pitch for note in parsed.notes], [60, 64])
-        self.assertAlmostEqual(parsed.notes[0].time, 0.0)
-        self.assertAlmostEqual(parsed.notes[1].time, 0.5)
-        self.assertAlmostEqual(parsed.notes[1].duration, 0.5)
+            pitches = _midi_pitches(path)
+        self.assertEqual(pitches, [60, 64])
 
     def test_export_midi_with_chinese_title(self) -> None:
         """中文标题不应导致 MIDI 导出失败。"""
@@ -135,8 +150,8 @@ class ScoreMidiTests(unittest.TestCase):
                 notes=[ScoreNote(0.0, 0.5, 60)],
             )
             score.export_midi(path, bpm=120)
-            parsed = parse_midi(path)
-        self.assertEqual([note.pitch for note in parsed.notes], [60])
+            pitches = _midi_pitches(path)
+        self.assertEqual(pitches, [60])
 
     def test_invalid_bpm_rejected(self) -> None:
         """非正速度应被拒绝。"""

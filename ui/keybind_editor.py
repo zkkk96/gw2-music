@@ -62,12 +62,13 @@ from core.keys import (  # noqa: E402
     KeyChordError,
     key_name_from_vk,
 )
+from ui.style import CLAUDE_STYLESHEET  # noqa: E402
 
-COLOR_ERROR = "#B00020"
-COLOR_WARNING = "#B26A00"
-COLOR_MODIFIED = "#1565C0"
-COLOR_DEFAULT = "#6B7280"
-COLOR_TEXT = "#1F2937"
+COLOR_ERROR = "#A33A2B"
+COLOR_WARNING = "#94631F"
+COLOR_MODIFIED = "#8C3F25"
+COLOR_DEFAULT = "#6F6A61"
+COLOR_TEXT = "#26231F"
 
 # 这些 Qt 键只是修饰键，单独按下时不完成绑定。
 _MODIFIER_QT_KEYS: frozenset[int] = frozenset(
@@ -226,8 +227,8 @@ class KeybindEditorWindow(QMainWindow):
         right_column.addWidget(self._build_group("八度", FUNCTION_GROUPS[2][1]))
 
         hint = QLabel(
-            "标准乐器使用降/升八度；长笛使用八度切换和停止演奏。\n"
-            "标准与长笛八度组之间可以共用键位；其他功能不可重复。"
+            "竖琴使用 1-8 演奏音阶，F1-F5 演奏变化音，9/0 切换八度。\n"
+            "每个功能必须使用不同的键位。"
         )
         hint.setObjectName("hint")
         hint.setWordWrap(True)
@@ -276,86 +277,8 @@ class KeybindEditorWindow(QMainWindow):
         button_bar.addWidget(close_button)
 
     def _apply_stylesheet(self) -> None:
-        """应用界面样式。"""
-        self.setStyleSheet(
-            """
-            QWidget {
-                background-color: #F7F8FA;
-                color: #1F2937;
-                font-family: "Microsoft YaHei UI", "Segoe UI";
-                font-size: 10pt;
-            }
-            QLabel {
-                background: transparent;
-            }
-            QLabel#title {
-                font-size: 20pt;
-                font-weight: 600;
-            }
-            QLabel#subtitle {
-                color: #4B5563;
-                background: transparent;
-            }
-            QGroupBox {
-                background-color: #FFFFFF;
-                border: 1px solid #DDE1E7;
-                border-radius: 8px;
-                margin-top: 12px;
-                padding: 12px;
-                font-weight: 600;
-            }
-            QGroupBox::title {
-                subcontrol-origin: margin;
-                left: 12px;
-                padding: 0 5px;
-                color: #374151;
-                background-color: #FFFFFF;
-            }
-            QPushButton {
-                background-color: #FFFFFF;
-                border: 1px solid #CBD2DA;
-                border-radius: 6px;
-                padding: 7px 14px;
-                color: #1F2937;
-            }
-            QPushButton:hover {
-                background-color: #F0F4F8;
-                border-color: #9AA7B4;
-            }
-            QPushButton:pressed {
-                background-color: #E4EAF0;
-            }
-            QPushButton#bindingButton {
-                font-weight: 600;
-                padding: 7px 12px;
-            }
-            QPushButton#primaryButton {
-                background-color: #2563EB;
-                border: 1px solid #2563EB;
-                color: #FFFFFF;
-                font-weight: 600;
-            }
-            QPushButton#primaryButton:hover {
-                background-color: #1D4ED8;
-            }
-            QPushButton#primaryButton:disabled {
-                background-color: #A9B7CF;
-                border-color: #A9B7CF;
-                color: #F5F7FA;
-            }
-            QLabel#message {
-                color: #4B5563;
-                background: transparent;
-            }
-            QLabel#issue {
-                background: transparent;
-            }
-            QLabel#hint {
-                color: #6B7280;
-                padding-top: 2px;
-            }
-            """
-        )
+        """应用 Claude 风格全局样式。"""
+        self.setStyleSheet(CLAUDE_STYLESHEET)
 
     def _build_group(
         self,

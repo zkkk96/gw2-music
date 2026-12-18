@@ -11,47 +11,16 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-try:
-    import mido
-
-    from core.errors import SongLoadError
-    from core.score import Score, ScoreNote
-    from core.song_loader import load_song
-
-    _DEPENDENCY_ERROR: Exception | None = None
-except ImportError as exc:
-    _DEPENDENCY_ERROR = exc
+from core.errors import SongLoadError  # noqa: E402
+from core.score import Score, ScoreNote  # noqa: E402
+from core.song_loader import load_song  # noqa: E402
 
 
-def _write_midi(path: Path) -> None:
-    """写入测试 MIDI。
-
-    Args:
-        path: 输出路径。
-    """
-    midi = mido.MidiFile(type=1, ticks_per_beat=480)
-    meta = mido.MidiTrack()
-    meta.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(120), time=0))
-    midi.tracks.append(meta)
-    track = mido.MidiTrack()
-    track.append(mido.MetaMessage("track_name", name="Melody", time=0))
-    for pitch in (60, 64):
-        track.append(
-            mido.Message("note_on", note=pitch, velocity=100, channel=0, time=0)
-        )
-        track.append(
-            mido.Message("note_off", note=pitch, velocity=0, channel=0, time=480)
-        )
-    midi.tracks.append(track)
-    midi.save(path)
-
-
-@unittest.skipIf(_DEPENDENCY_ERROR is not None, f"依赖未安装: {_DEPENDENCY_ERROR}")
 class SongLoaderTests(unittest.TestCase):
     """统一曲谱加载测试。"""
 
     def setUp(self) -> None:
-        """创建临时目录和三种曲谱。"""
+        """创建临时目录和两种曲谱。"""
         self.temp_dir = tempfile.TemporaryDirectory()
         self.root = Path(self.temp_dir.name)
 
@@ -67,46 +36,33 @@ class SongLoaderTests(unittest.TestCase):
             notes=[ScoreNote(0.0, 0.5, 60), ScoreNote(0.5, 0.5, 64)],
         ).save_json(self.json_path)
 
-        self.midi_path = self.root / "song.mid"
-        _write_midi(self.midi_path)
-
     def tearDown(self) -> None:
         """清理临时目录。"""
         self.temp_dir.cleanup()
 
     def test_load_abc(self) -> None:
         """ABC 应转换为统一结构。"""
-        parsed = load_song(self.abc_path)
-        self.assertEqual(len(parsed.notes), 4)
-        self.assertEqual(parsed.tracks[0].name, "ABC Song")
-        self.assertEqual(parsed.tracks[0].note_count, 4)
-        self.assertAlmostEqual(parsed.duration, 2.0)
-        self.assertEqual(parsed.warnings, ())
+        song = load_song(self.abc_path)
+        self.assertEqual(len(song.notes), 4)
+        self.assertEqual(song.title, "ABC Song")
+        self.assertEqual(song.note_count, 4)
+        self.assertAlmostEqual(song.duration, 2.0)
+        self.assertEqual(song.warnings, ())
+        self.assertEqual(song.path, self.abc_path)
 
     def test_load_score_json(self) -> None:
         """Score JSON 应转换为统一结构。"""
-        parsed = load_song(self.json_path)
-        self.assertEqual([note.pitch for note in parsed.notes], [60, 64])
-        self.assertEqual(parsed.tracks[0].name, "JSON Song")
-        self.assertAlmostEqual(parsed.duration, 1.0)
+        song = load_song(self.json_path)
+        self.assertEqual([note.pitch for note in song.notes], [60, 64])
+        self.assertEqual(song.title, "JSON Song")
+        self.assertAlmostEqual(song.duration, 1.0)
 
-    def test_load_midi(self) -> None:
-        """MIDI 应继续走原有解析器。"""
-        parsed = load_song(self.midi_path)
-        self.assertEqual([note.pitch for note in parsed.notes], [60, 64])
-        self.assertGreaterEqual(len(parsed.tracks), 2)
-
-    def test_abc_track_zero_accepted(self) -> None:
-        """ABC 和 JSON 只有一条轨道，track=0 应可用。"""
-        parsed = load_song(self.abc_path, track=0)
-        self.assertEqual(len(parsed.notes), 4)
-
-    def test_abc_track_one_rejected(self) -> None:
-        """ABC 选择不存在的轨道应报错。"""
+    def test_midi_is_rejected(self) -> None:
+        """MIDI 已不再支持。"""
+        path = self.root / "song.mid"
+        path.write_bytes(b"not midi")
         with self.assertRaises(SongLoadError):
-            load_song(self.abc_path, track=1)
-        with self.assertRaises(SongLoadError):
-            load_song(self.json_path, track=1)
+            load_song(path)
 
     def test_unsupported_suffix(self) -> None:
         """不支持的扩展名应报错。"""
@@ -122,9 +78,9 @@ class SongLoaderTests(unittest.TestCase):
         with self.assertRaises(SongLoadError):
             load_song(empty_abc)
 
-        parsed = load_song(empty_abc, allow_empty=True)
-        self.assertEqual(parsed.notes, ())
-        self.assertTrue(parsed.warnings)
+        song = load_song(empty_abc, allow_empty=True)
+        self.assertEqual(song.notes, ())
+        self.assertTrue(song.warnings)
 
     def test_invalid_json_rejected(self) -> None:
         """非法 JSON 应作为曲谱错误上报。"""

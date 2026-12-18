@@ -71,29 +71,15 @@ FUNCTIONS: tuple[BindingFunction, ...] = (
     BindingFunction(
         "octave_down",
         "八度",
-        "降八度（标准）",
-        "标准乐器：切换到低一个八度，默认 9",
+        "降八度",
+        "切换到低一个八度，默认 9",
         "9",
     ),
     BindingFunction(
         "octave_up",
         "八度",
-        "升八度（标准）",
-        "标准乐器：切换到高一个八度，默认 0",
-        "0",
-    ),
-    BindingFunction(
-        "octave_toggle",
-        "八度",
-        "八度切换（长笛）",
-        "长笛：用同一个键在八度之间切换，默认 9",
-        "9",
-    ),
-    BindingFunction(
-        "stop_playing",
-        "八度",
-        "停止演奏（长笛）",
-        "长笛：停止持续音，默认 0",
+        "升八度",
+        "切换到高一个八度，默认 0",
         "0",
     ),
 )
@@ -101,50 +87,6 @@ FUNCTIONS: tuple[BindingFunction, ...] = (
 FUNCTION_BY_ID: dict[str, BindingFunction] = {
     function.function_id: function for function in FUNCTIONS
 }
-
-# 标准乐器和长笛使用互斥的八度键位组，这两组之间允许重复键位。
-OCTAVE_MODE_BY_FUNCTION: dict[str, str] = {
-    "octave_down": "separate",
-    "octave_up": "separate",
-    "octave_toggle": "toggle",
-    "stop_playing": "toggle",
-}
-
-
-def can_share_chord(function_a: str, function_b: str) -> bool:
-    """判断两个功能是否可以共用同一个键位。
-
-    标准八度组和长笛八度组互斥，因此跨组重复是允许的；
-    其他功能之间不允许重复。
-
-    Args:
-        function_a: 功能 ID。
-        function_b: 功能 ID。
-
-    Returns:
-        允许共用时返回 True。
-    """
-    group_a = OCTAVE_MODE_BY_FUNCTION.get(function_a)
-    group_b = OCTAVE_MODE_BY_FUNCTION.get(function_b)
-    return group_a is not None and group_b is not None and group_a != group_b
-
-
-def _conflict_is_allowed(function_ids: tuple[str, ...]) -> bool:
-    """判断一组重复键位是否只是标准/长笛八度组之间的正常重复。
-
-    Args:
-        function_ids: 共用同一个键位的功能 ID。
-
-    Returns:
-        允许时返回 True。
-    """
-    groups: list[str] = []
-    for function_id in function_ids:
-        group = OCTAVE_MODE_BY_FUNCTION.get(function_id)
-        if group is None:
-            return False
-        groups.append(group)
-    return len(groups) == len(set(groups))
 
 FUNCTION_GROUPS: tuple[tuple[str, tuple[BindingFunction, ...]], ...] = (
     ("音阶", tuple(function for function in FUNCTIONS if function.group == "音阶")),
@@ -331,19 +273,21 @@ class KeyBindings:
         if not isinstance(raw_bindings, dict) or not raw_bindings:
             raise KeyBindingsError("配置缺少非空的 bindings 对象")
 
+        warnings: list[str] = []
         unknown_ids = sorted(set(raw_bindings) - set(FUNCTION_BY_ID))
-        if unknown_ids:
-            raise KeyBindingsError(f"配置包含未知功能 ID: {', '.join(unknown_ids)}")
+        for unknown_id in unknown_ids:
+            warnings.append(f"配置包含已废弃的功能 ID {unknown_id}，已忽略")
 
         bindings: dict[str, KeyChord] = {}
         for function_id, raw_chord in raw_bindings.items():
+            if function_id not in FUNCTION_BY_ID:
+                continue
             try:
                 bindings[function_id] = KeyChord.from_dict(raw_chord)
             except KeyChordError as exc:
                 label = FUNCTION_BY_ID[function_id].label
                 raise KeyBindingsError(f"功能「{label}」的键位无效: {exc}") from exc
 
-        warnings: list[str] = []
         for function in FUNCTIONS:
             if function.function_id not in bindings:
                 warnings.append(f"配置缺少「{function.label}」，已使用默认键位 {function.default_key}")
@@ -441,9 +385,7 @@ class KeyBindings:
         chord: KeyChord,
         function_id: str,
     ) -> str | None:
-        """查找与指定功能不能共用键位的占用者。
-
-        标准八度键和长笛八度键之间允许重复，因此不会被视为冲突。
+        """查找占用指定组合键的其他功能。
 
         Args:
             chord: 待查找的组合键。
@@ -452,14 +394,7 @@ class KeyBindings:
         Returns:
             冲突功能 ID；没有冲突时返回 None。
         """
-        for function in FUNCTIONS:
-            if function.function_id == function_id:
-                continue
-            if self._bindings[function.function_id] != chord:
-                continue
-            if not can_share_chord(function_id, function.function_id):
-                return function.function_id
-        return None
+        return self.find_owner(chord, exclude=function_id)
 
     def validate(self) -> list[ValidationIssue]:
         """校验全部键位。
@@ -473,8 +408,6 @@ class KeyBindings:
             issues.extend(validate_chord(self._bindings[function.function_id], function.function_id))
 
         for chord, function_ids in self.conflicts().items():
-            if _conflict_is_allowed(function_ids):
-                continue
             names = "、".join(FUNCTION_BY_ID[function_id].label for function_id in function_ids)
             for function_id in function_ids:
                 issues.append(

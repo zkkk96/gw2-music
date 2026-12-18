@@ -23,7 +23,6 @@ if str(_PROJECT_ROOT) not in sys.path:
 from PySide6.QtCore import QSettings  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from core.instrument import load_profiles  # noqa: E402
 from core.keybinds import KeyBindings, default_profile_path  # noqa: E402
 from ui.keybind_editor import KeybindEditorWindow  # noqa: E402
 from ui.main_window import MainWindow  # noqa: E402
@@ -88,16 +87,13 @@ def render_main_window(app: QApplication) -> bool:
             KeyBindings.defaults().save(keybinds_path)
 
         window = MainWindow(
-            load_profiles(),
             keybinds_path=keybinds_path,
             settings=settings,
             enable_global_hotkeys=False,
         )
         window.resize(1240, 860)
-        demo_paths = [
-            _PROJECT_ROOT / "examples" / "demo_scale.mid",
-            _PROJECT_ROOT / "examples" / "demo_twinkle.mid",
-        ]
+        sample_dir = _PROJECT_ROOT / "songs" / "gw2mb"
+        demo_paths = sorted(sample_dir.glob("*.abc"))[:3] if sample_dir.is_dir() else []
         window._add_playlist_paths(  # noqa: SLF001 - 文档截图工具
             [path for path in demo_paths if path.exists()],
             save=False,

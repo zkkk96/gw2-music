@@ -647,6 +647,6 @@ def parse_abc_file(path: Path) -> AbcParseResult:
     """
     try:
         text = path.read_text(encoding="utf-8-sig")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise AbcParseError(f"无法读取 ABC 文件 {path}: {exc}") from exc
     return parse_abc(text, title_fallback=path.stem)

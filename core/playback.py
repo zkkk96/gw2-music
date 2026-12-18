@@ -116,7 +116,7 @@ def build_playback_plan(
     if max_delay_ms > 500.0:
         warnings.append(
             f"为满足最小音符间隔，最大延后 {max_delay_ms:.0f} ms；"
-            "可降低 --min-interval-ms 或增加 --tempo"
+            "可降低最小间隔或提高速度"
         )
     elif total_delay_ms > 1000.0:
         warnings.append(

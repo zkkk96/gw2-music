@@ -1,7 +1,7 @@
 """PySide6 主窗口。
 
-整合曲谱列表、乐器预设、播放控制、参数设置、音阶校准和日志。
-MIDI 处理与播放由后台 worker 完成，界面线程只负责交互。
+整合曲谱列表、竖琴播放控制、演奏参数、键位和日志。
+曲谱解析与播放由后台 worker 完成，界面线程只负责交互。
 """
 
 from __future__ import annotations
@@ -15,6 +15,8 @@ from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QFrame,
+    QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
@@ -23,31 +25,25 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.adapt_analysis import (
-    analyze_adaptation,
-    analyze_tracks,
-    format_report,
-    format_track_report,
-)
-from core.arranger import ArrangeError, ArrangeSettings
+from core import harp
+from core.chords import GroupSettings
 from core.errors import SongLoadError
-from core.gw2mb_parser import instrument_display_name, suggest_profile_id
-from core.instrument import InstrumentProfile
 from core.key_log import default_key_log_path
 from core.keybinds import KeyBindings, KeyBindingsError, default_profile_path
-from core.midi_parser import ParsedMidi
+from core.models import Song
+from core.paths import resource_path
 from core.pipeline import PipelineResult, PipelineSettings
-from core.preview import MidiPreviewPlayer, PreviewError, build_preview_score
-from core.song_loader import load_song
 from core.playback import PlaybackError, PlaybackSettings
 from core.player import PlayerConfig, PlayerError
+from core.preview import MidiPreviewPlayer, PreviewError, build_preview_score
+from core.song_loader import load_song
 from input.sendinput import SendInputBackend
-from ui.gw2mb_import_dialog import Gw2mbImportDialog
 from ui.hotkey_manager import HotkeyManager
 from ui.keybind_editor import KeybindEditorWindow
 from ui.library_panel import LibraryPanel
 from ui.log_panel import LogPanel
 from ui.options_panel import OptionsPanel
+from ui.paste_import_dialog import PasteImportDialog
 from ui.pipeline_log import pipeline_log_lines
 from ui.playback_panel import PlaybackPanel
 from ui.playback_worker import (
@@ -60,11 +56,9 @@ from ui.playback_worker import (
 from ui.settings_store import WindowSettings
 from ui.style import MAIN_WINDOW_STYLESHEET
 
-# gw2mb 导入文件名中的乐器标记，例如 “Title - [harp] [gw2mb-10629].abc”。
-_GW2MB_FILENAME_PATTERN = re.compile(
-    r"\[(harp|lute|flute|bell2|bell|bass|horn)\] \[gw2mb-\d+\]",
-    re.IGNORECASE,
-)
+_SUPPORTED_SUFFIXES = frozenset({".abc", ".json"})
+_SAMPLE_DIR = "songs/gw2mb"
+_GW2MB_ID_PATTERN = re.compile(r"\[gw2mb-(\d+)\]", re.IGNORECASE)
 
 
 class MainWindow(QMainWindow):
@@ -72,30 +66,27 @@ class MainWindow(QMainWindow):
 
     def __init__(
         self,
-        profiles: dict[str, InstrumentProfile],
         keybinds_path: Path | None = None,
         settings: QSettings | None = None,
         backend_factory: BackendFactory | None = None,
         parent: QWidget | None = None,
         enable_global_hotkeys: bool = True,
         preview_factory: Callable[[], MidiPreviewPlayer] | None = None,
+        load_samples: bool = True,
     ) -> None:
         """初始化主窗口。
 
         Args:
-            profiles: 乐器配置字典。
             keybinds_path: 键位配置文件路径。
             settings: QSettings；测试时可传入临时 INI。
             backend_factory: 输入后端工厂；测试时可注入假后端。
             parent: 父窗口。
             enable_global_hotkeys: 是否注册真实全局热键；测试时关闭。
             preview_factory: 本地试听播放器工厂；测试时可注入假实现。
+            load_samples: 首次运行且播放列表为空时是否加载内置示例。
         """
         super().__init__(parent)
-        if not profiles:
-            raise ValueError("没有可用的乐器配置")
-
-        self._profiles = dict(profiles)
+        self._load_samples = load_samples
         self._keybinds_path = keybinds_path or default_profile_path()
         self._settings = settings or QSettings("GW2Music", "MainWindow")
         self._settings_store = WindowSettings(self._settings)
@@ -113,7 +104,7 @@ class MainWindow(QMainWindow):
         self._worker: PlaybackWorker | ScaleTestWorker | None = None
         self._session_active = False
         self._session_kind = ""
-        self._parsed_info: ParsedMidi | None = None
+        self._song: Song | None = None
         self._selected_path: Path | None = None
         self._last_dir = str(Path.home())
         self._keybind_status_ok = True
@@ -127,14 +118,15 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._create_aliases()
-        self._populate_instruments()
         self._restore_settings()
         self._connect_panels()
         self._init_hotkeys()
         self._load_playlist()
         self._refresh_keybind_status(silent=True)
         self._update_transport_state()
-        self._log("就绪。添加 MIDI/ABC 曲谱后即可播放。")
+        self._log(
+            f"就绪。当前只支持{harp.NAME}（{harp.DESCRIPTION}）。"
+        )
 
     # ------------------------------------------------------------------
     # 界面搭建
@@ -142,7 +134,7 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         """创建主窗口骨架。"""
-        self.setWindowTitle("GW2 Music")
+        self.setWindowTitle("GW2 Music - 竖琴演奏助手")
         self.resize(1240, 860)
         self.setMinimumSize(1020, 720)
         self.setStyleSheet(MAIN_WINDOW_STYLESHEET)
@@ -151,15 +143,31 @@ class MainWindow(QMainWindow):
         central = QWidget()
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setContentsMargins(16, 14, 16, 14)
-        root.setSpacing(10)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(12)
 
+        header = QHBoxLayout()
+        header.setSpacing(10)
         title = QLabel("GW2 Music")
         title.setObjectName("appTitle")
-        subtitle = QLabel("激战2 乐器演奏辅助 · 不注入、不读取、不修改游戏进程")
+        badge = QLabel(harp.NAME)
+        badge.setObjectName("badge")
+        badge.setToolTip(harp.DESCRIPTION)
+        header.addWidget(title)
+        header.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        header.addStretch(1)
+        root.addLayout(header)
+
+        subtitle = QLabel(
+            "激战2 竖琴演奏辅助 · 不注入、不读取、不修改游戏进程"
+        )
         subtitle.setObjectName("muted")
-        root.addWidget(title)
         root.addWidget(subtitle)
+
+        rule = QFrame()
+        rule.setObjectName("rule")
+        rule.setFixedHeight(1)
+        root.addWidget(rule)
 
         self._main_splitter = QSplitter(Qt.Orientation.Horizontal)
         root.addWidget(self._main_splitter, 1)
@@ -197,7 +205,7 @@ class MainWindow(QMainWindow):
         self._right_splitter.addWidget(top)
         self._log_panel = LogPanel()
         self._right_splitter.addWidget(self._log_panel)
-        self._right_splitter.setSizes([580, 220])
+        self._right_splitter.setSizes([620, 180])
 
     def _build_menu(self) -> None:
         """创建菜单栏。"""
@@ -208,10 +216,10 @@ class MainWindow(QMainWindow):
         add_action.setShortcut(QKeySequence("Ctrl+O"))
         add_action.triggered.connect(self._on_add_songs)
         file_menu.addAction(add_action)
-        gw2mb_action = QAction("从 GW2MB 归档导入...", self)
-        gw2mb_action.setShortcut(QKeySequence("Ctrl+Shift+O"))
-        gw2mb_action.triggered.connect(self._on_import_gw2mb)
-        file_menu.addAction(gw2mb_action)
+        paste_action = QAction("粘贴导入曲谱...", self)
+        paste_action.setShortcut(QKeySequence("Ctrl+Shift+V"))
+        paste_action.triggered.connect(self._on_paste_import)
+        file_menu.addAction(paste_action)
         file_menu.addSeparator()
         exit_action = QAction("退出", self)
         exit_action.setShortcut(QKeySequence("Ctrl+Q"))
@@ -235,33 +243,25 @@ class MainWindow(QMainWindow):
         help_menu.addAction(about_action)
 
         self._input_actions.extend(
-            [add_action, gw2mb_action, edit_action, reload_action, self._hotkey_action]
+            [add_action, paste_action, edit_action, reload_action, self._hotkey_action]
         )
 
     def _create_aliases(self) -> None:
         """为面板控件创建短别名。"""
         self._playlist = self._library.playlist
-        self._instrument_combo = self._library.instrument_combo
         self._keybind_status_label = self._library.keybind_status_label
         self._tempo_spin = self._options.tempo_spin
-        self._transpose_spin = self._options.transpose_spin
         self._min_interval_spin = self._options.min_interval_spin
         self._hold_spin = self._options.hold_spin
         self._polyphony_spin = self._options.polyphony_spin
         self._countdown_spin = self._options.countdown_spin
         self._latency_spin = self._options.latency_spin
-        self._auto_transpose_check = self._options.auto_transpose_check
-        self._fold_check = self._options.fold_check
-        self._single_octave_check = self._options.single_octave_check
-        self._melody_check = self._options.melody_check
         self._octave_reset_check = self._options.octave_reset_check
         self._allow_any_check = self._options.allow_any_check
         self._hotkeys_check = self._options.hotkeys_check
         self._test_scale_button = self._options.test_scale_button
         self._play_button = self._playback_panel.play_button
-        self._track_combo = self._playback_panel.track_combo
         self._song_info_label = self._playback_panel.song_info_label
-        self._input_widgets.append(self._track_combo)
         self._input_widgets.append(self._library)
         self._input_widgets.append(self._options)
 
@@ -269,9 +269,8 @@ class MainWindow(QMainWindow):
         """连接面板信号。"""
         self._library.song_selected.connect(self._on_song_selected_path)
         self._library.playlist_changed.connect(self._on_playlist_changed)
-        self._library.instrument_changed.connect(self._on_instrument_changed)
         self._library.add_requested.connect(self._on_add_songs)
-        self._library.gw2mb_import_requested.connect(self._on_import_gw2mb)
+        self._library.paste_import_requested.connect(self._on_paste_import)
         self._library.edit_keybinds_requested.connect(self._open_keybind_editor)
         self._library.reload_keybinds_requested.connect(self._on_reload_keybinds)
         self._library.log.connect(self._log)
@@ -284,8 +283,6 @@ class MainWindow(QMainWindow):
         self._playback_panel.preview_stop_clicked.connect(
             self._on_preview_stop_clicked
         )
-        self._playback_panel.analyze_clicked.connect(self._on_analyze_clicked)
-        self._playback_panel.recommend_clicked.connect(self._on_recommend_tracks)
 
     # ------------------------------------------------------------------
     # 全局快捷键
@@ -315,11 +312,7 @@ class MainWindow(QMainWindow):
         """响应全局播放热键。"""
         if self._session_active:
             return
-        if (
-            self._selected_path is None
-            or self._parsed_info is None
-            or not self._parsed_info.notes
-        ):
+        if self._selected_path is None or self._song is None or not self._song.notes:
             self._log("[提示] 全局播放热键：没有可播放的曲谱。")
             return
         if not self._keybind_status_ok:
@@ -336,28 +329,13 @@ class MainWindow(QMainWindow):
         """使用系统 MIDI 合成器本地试听当前曲谱。"""
         if self._session_active:
             return
-        if (
-            self._selected_path is None
-            or self._parsed_info is None
-            or not self._parsed_info.notes
-        ):
+        if self._selected_path is None or self._song is None or not self._song.notes:
             self._log("[提示] 没有可试听的曲谱。")
             return
         try:
-            parsed = load_song(
-                self._selected_path,
-                track=self._current_track(),
-                allow_empty=True,
-            )
-            title = self._selected_path.stem
-            if (
-                self._selected_path.suffix.lower() in {".abc", ".json"}
-                and parsed.tracks
-            ):
-                title = parsed.tracks[0].name or title
-            score = build_preview_score(parsed.notes, title)
+            score = build_preview_score(self._song.notes, self._song.title)
             self._preview_player.play_score(score)
-        except (SongLoadError, PreviewError) as exc:
+        except PreviewError as exc:
             self._preview_active = False
             self._preview_timer.stop()
             self._update_transport_state()
@@ -369,101 +347,11 @@ class MainWindow(QMainWindow):
         self._preview_active = True
         self._preview_timer.start()
         self._update_transport_state()
-        self._log(f"本地试听开始：{title}（不发送按键）。")
+        self._log(f"本地试听开始：{self._song.title}（不发送按键）。")
 
     def _on_preview_stop_clicked(self) -> None:
         """停止本地试听。"""
         self._stop_preview()
-
-    def _on_analyze_clicked(self) -> None:
-        """分析当前曲谱在所选乐器上的适配情况，结果写入日志。"""
-        if self._session_active:
-            return
-        if self._selected_path is None:
-            self._log("[提示] 请先选择曲谱。")
-            return
-        profile = self._current_profile()
-        try:
-            parsed = load_song(
-                self._selected_path,
-                track=self._current_track(),
-                allow_empty=True,
-            )
-        except SongLoadError as exc:
-            self._log(f"[错误] 适配分析失败: {exc}")
-            return
-        if not parsed.notes:
-            self._log("[提示] 当前轨道没有可分析的音符。")
-            return
-
-        try:
-            report = analyze_adaptation(
-                parsed.notes,
-                profile,
-                melody_only=self._melody_check.isChecked(),
-            )
-        except ValueError as exc:
-            self._log(f"[错误] 适配分析失败: {exc}")
-            return
-
-        self._log(f"适配分析：{self._selected_path.name}")
-        self._log(format_report(report))
-        suggested = report.suggested.shift
-        current = self._transpose_spin.value()
-        if current != suggested:
-            self._log(
-                f"[提示] 建议把移调设为 {suggested:+d} 半音"
-                f"（当前 {current:+d}），并关闭自动移调。"
-            )
-        self.statusBar().showMessage("适配分析完成，结果见日志")
-
-    def _on_recommend_tracks(self) -> None:
-        """逐条轨道分析并推荐最适合当前乐器的一条。"""
-        if self._session_active:
-            return
-        if self._selected_path is None:
-            self._log("[提示] 请先选择曲谱。")
-            return
-        profile = self._current_profile()
-        try:
-            overview = load_song(self._selected_path, allow_empty=True)
-        except SongLoadError as exc:
-            self._log(f"[错误] 轨道推荐失败: {exc}")
-            return
-
-        track_inputs = []
-        for info in overview.tracks:
-            if info.note_count <= 0:
-                continue
-            try:
-                track_parsed = load_song(
-                    self._selected_path,
-                    track=info.index,
-                    allow_empty=True,
-                )
-            except SongLoadError as exc:
-                self._log(f"[提示] 轨道 {info.index} 解析失败: {exc}")
-                continue
-            track_inputs.append((info.index, info.name, track_parsed.notes))
-
-        if not track_inputs:
-            self._log("[提示] 没有可分析的轨道。")
-            return
-
-        melody_only = self._melody_check.isChecked()
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            results = analyze_tracks(
-                track_inputs,
-                profile,
-                melody_only=melody_only,
-            )
-        finally:
-            QApplication.restoreOverrideCursor()
-
-        self._log(f"轨道推荐：{self._selected_path.name}")
-        self._log(format_track_report(results, profile.name))
-        self.statusBar().showMessage("轨道推荐完成，结果见日志")
 
     def _stop_preview(self, silent: bool = False) -> None:
         """停止试听并清理状态。
@@ -492,70 +380,17 @@ class MainWindow(QMainWindow):
         self._log("本地试听结束。")
 
     # ------------------------------------------------------------------
-    # 乐器与设置
+    # 设置
     # ------------------------------------------------------------------
-
-    def _populate_instruments(self) -> None:
-        """填充乐器下拉框。"""
-        saved_id = str(self._settings.value("instrument/id", "c_major"))
-        items: list[tuple[str, str, str]] = []
-        for profile in self._profiles.values():
-            tooltip = (
-                f"{profile.description}\n"
-                f"{profile.range_description}；{profile.octave_range_description}"
-            )
-            items.append((profile.instrument_id, profile.name, tooltip))
-        self._library.set_instrument_items(items, saved_id)
-        self._update_instrument_info()
-
-    def _current_profile(self) -> InstrumentProfile:
-        """返回当前乐器配置。
-
-        Returns:
-            当前选中的乐器。
-        """
-        profile_id = self._library.current_instrument_id()
-        return self._profiles.get(profile_id) or next(iter(self._profiles.values()))
-
-    def _on_instrument_changed(self, profile_id: str) -> None:
-        """乐器选择变化时更新信息和设置。
-
-        Args:
-            profile_id: 新乐器 ID。
-        """
-        self._update_instrument_info()
-        self._settings.setValue("instrument/id", profile_id)
-
-    def _update_instrument_info(self) -> None:
-        """刷新乐器说明。"""
-        profile = self._current_profile()
-        flags = ["支持变化音" if profile.accidentals else "无变化音"]
-        if profile.mono:
-            flags.append("单音")
-        if profile.supports_sustain:
-            flags.append("持续音")
-        if profile.octave_mode == "toggle":
-            flags.append("单键八度")
-        if profile.has_stop_key:
-            flags.append("带停止键")
-        if profile.note_interval_ms:
-            flags.append(f"建议间隔 {profile.note_interval_ms} ms")
-        text = (
-            f"{profile.range_description}；{profile.octave_range_description}\n"
-            + "；".join(flags)
-        )
-        self._library.set_instrument_info(text, profile.description)
 
     def _restore_settings(self) -> None:
         """恢复窗口布局和参数。"""
-        self._last_dir, saved_id = self._settings_store.restore(
+        self._last_dir = self._settings_store.restore(
             self,
             self._main_splitter,
             self._right_splitter,
             self._options,
         )
-        self._library.select_instrument(saved_id)
-        self._update_instrument_info()
 
     def _save_settings(self) -> None:
         """保存窗口布局和参数。"""
@@ -564,7 +399,6 @@ class MainWindow(QMainWindow):
             self._main_splitter,
             self._right_splitter,
             self._options,
-            self._library.current_instrument_id(),
             self._library.playlist_paths(),
             self._last_dir,
         )
@@ -576,7 +410,8 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _load_playlist(self) -> None:
-        """从设置恢复曲谱列表。"""
+        """从设置恢复曲谱列表；首次运行时加载内置示例。"""
+        has_saved = self._settings.contains("playlist/paths")
         raw = self._settings.value("playlist/paths", [])
         if isinstance(raw, str):
             paths = [raw]
@@ -584,10 +419,39 @@ class MainWindow(QMainWindow):
             paths = [str(item) for item in raw]
         else:
             paths = []
-        if paths:
-            self._library.load_paths([Path(path) for path in paths])
+
+        playlist_paths = [
+            Path(path) for path in paths if Path(path).suffix.lower() in _SUPPORTED_SUFFIXES
+        ]
+        if len(playlist_paths) != len(paths):
+            self._log("[提示] 已跳过不支持的旧曲谱文件。")
+
+        using_samples = False
+        if not playlist_paths and not has_saved and self._load_samples:
+            playlist_paths = self._sample_paths()
+            using_samples = bool(playlist_paths)
+            if using_samples:
+                self._log(f"已加载 {len(playlist_paths)} 首内置示例曲谱。")
+
+        if playlist_paths:
+            if using_samples:
+                self._library.add_paths(playlist_paths, announce=False)
+            else:
+                self._library.load_paths(playlist_paths)
         else:
             self._clear_song_info()
+
+    @staticmethod
+    def _sample_paths() -> list[Path]:
+        """返回内置示例曲谱路径。
+
+        Returns:
+            示例 ABC 路径列表；目录不存在时返回空列表。
+        """
+        sample_dir = resource_path(_SAMPLE_DIR)
+        if not sample_dir.is_dir():
+            return []
+        return sorted(sample_dir.glob("*.abc"))
 
     def _add_playlist_paths(self, paths: list[Path], save: bool = True) -> None:
         """向列表添加曲谱。
@@ -600,13 +464,12 @@ class MainWindow(QMainWindow):
         self._library.add_paths(paths)
 
     def _on_add_songs(self) -> None:
-        """打开文件对话框添加 MIDI。"""
+        """打开文件对话框添加曲谱。"""
         files, _selected_filter = QFileDialog.getOpenFileNames(
             self,
-            "添加 MIDI",
+            "添加曲谱",
             self._last_dir,
-            "曲谱文件 (*.mid *.midi *.abc *.json);;"
-            "MIDI (*.mid *.midi);;ABC (*.abc);;曲谱 JSON (*.json);;所有文件 (*)",
+            "曲谱文件 (*.abc *.json);;ABC (*.abc);;曲谱 JSON (*.json);;所有文件 (*)",
         )
         if not files:
             return
@@ -614,60 +477,27 @@ class MainWindow(QMainWindow):
         self._library.add_paths([Path(filename) for filename in files])
         self._save_settings()
 
-    def _on_import_gw2mb(self) -> None:
-        """打开 gw2mb 归档并选择导入曲谱。"""
+    def _on_paste_import(self) -> None:
+        """打开粘贴导入对话框。"""
         if self._session_active:
             self._log("[提示] 播放中不能导入曲谱。")
             return
-        file_path, _selected_filter = QFileDialog.getOpenFileName(
-            self,
-            "选择 gw2mb 归档页面",
-            self._last_dir,
-            "gw2mb 归档 (*.html *.htm);;所有文件 (*)",
-        )
-        if not file_path:
-            return
-        self._last_dir = str(Path(file_path).parent)
-        dialog = Gw2mbImportDialog(Path(file_path), self)
-        dialog.songs_imported.connect(self._on_gw2mb_songs_imported)
+        dialog = PasteImportDialog(parent=self)
+        dialog.song_imported.connect(self._on_song_imported)
         dialog.exec()
 
-    def _on_gw2mb_songs_imported(
-        self,
-        paths: object,
-        source_instrument: str,
-    ) -> None:
-        """把 gw2mb 导入结果加入播放列表，并按来源乐器切换配置。
+    def _on_song_imported(self, path_text: str) -> None:
+        """把粘贴导入的曲谱加入播放列表。
 
         Args:
-            paths: 导入的文件路径列表。
-            source_instrument: 本次导入共有的来源乐器；空字符串表示混合。
+            path_text: 导入文件的路径。
         """
-        imported_paths = [Path(str(path)) for path in paths]  # type: ignore[union-attr]
-        added = self._library.add_paths(imported_paths)
+        path = Path(path_text)
+        added = self._library.add_paths([path])
+        if added:
+            self._playlist.setCurrentRow(self._playlist.count() - 1)
         self._save_settings()
-        self._log(
-            f"[GW2MB] 导入 {len(imported_paths)} 首曲谱，"
-            f"播放列表新增 {added} 首。"
-        )
-
-        if not source_instrument:
-            self._log("[GW2MB] 本次导入包含多种乐器，未自动切换乐器配置。")
-            return
-        profile_id = suggest_profile_id(source_instrument)
-        profile = self._profiles.get(profile_id) if profile_id else None
-        if profile is None:
-            self._log(
-                f"[GW2MB] 来源乐器 {source_instrument} 没有匹配的乐器配置，"
-                "请手动选择。"
-            )
-            return
-        self._library.select_instrument(profile.instrument_id)
-        self._on_instrument_changed(profile.instrument_id)
-        self._log(
-            f"[GW2MB] 检测到来源乐器 {source_instrument}，"
-            f"已切换到 {profile.name}。"
-        )
+        self._log(f"[导入] {path.name} 已保存，播放列表新增 {added} 首。")
 
     def _on_playlist_changed(self) -> None:
         """曲谱列表变化时保存并刷新状态。"""
@@ -687,15 +517,15 @@ class MainWindow(QMainWindow):
         self._load_song_info(self._selected_path)
 
     def _load_song_info(self, path: Path) -> None:
-        """解析 MIDI 元信息并填充轨道下拉框。
+        """解析曲谱并填充信息区。
 
         Args:
-            path: MIDI 文件路径。
+            path: 曲谱文件路径。
         """
         self._stop_preview(silent=True)
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            parsed = load_song(path, allow_empty=True)
+            song = load_song(path, allow_empty=True)
         except SongLoadError as exc:
             self._log(f"[错误] 无法解析 {path.name}: {exc}")
             self._clear_song_info()
@@ -704,54 +534,32 @@ class MainWindow(QMainWindow):
         finally:
             QApplication.restoreOverrideCursor()
 
-        self._parsed_info = parsed
-        display_title = path.name
-        if (
-            path.suffix.lower() in {".abc", ".json"}
-            and parsed.tracks
-            and parsed.tracks[0].name
-        ):
-            display_title = parsed.tracks[0].name
-        instrument_note = ""
-        instrument_match = _GW2MB_FILENAME_PATTERN.search(path.name)
-        if instrument_match is not None:
-            instrument_note = (
-                f"来源乐器 {instrument_display_name(instrument_match.group(1))} · "
-            )
+        self._song = song
+        source_note = ""
+        archive_match = _GW2MB_ID_PATTERN.search(path.name)
+        if archive_match is not None:
+            source_note = f"来源 gw2mb {archive_match.group(1)} · "
         self._playback_panel.set_song(
-            display_title,
-            f"{instrument_note}时长 {parsed.duration:.1f}s · "
-            f"音符 {len(parsed.notes)} · 轨道 {len(parsed.tracks)} · "
-            f"速度变化 {parsed.tempo_changes}",
+            song.title or path.name,
+            f"{source_note}时长 {song.duration:.1f}s · "
+            f"音符 {len(song.notes)}",
             str(path),
         )
-        self._playback_panel.set_tracks(
-            [
-                (track.index, track.name, track.note_count, track.drum_note_count)
-                for track in parsed.tracks
-            ]
-        )
-        self._playback_panel.set_total(parsed.duration)
-        for warning in parsed.warnings:
+        self._playback_panel.set_total(song.duration)
+        for warning in song.warnings:
             self._log(f"[曲谱提示] {warning}")
-        self._log(f"已加载 {display_title}: {len(parsed.notes)} 个音符。")
+        self._log(
+            f"已加载 {song.title or path.name}: {len(song.notes)} 个音符。"
+        )
         self._update_transport_state()
 
     def _clear_song_info(self) -> None:
         """清空当前曲谱信息。"""
         self._stop_preview(silent=True)
-        self._parsed_info = None
+        self._song = None
         self._selected_path = None
         self._playback_panel.clear_song()
         self._update_transport_state()
-
-    def _current_track(self) -> int | None:
-        """返回当前选择的轨道。
-
-        Returns:
-            轨道编号；合并全部轨道时返回 None。
-        """
-        return self._playback_panel.current_track()
 
     # ------------------------------------------------------------------
     # 键位
@@ -803,6 +611,8 @@ class MainWindow(QMainWindow):
 
         self._library.set_keybind_texts(path_text, text, color)
         if not silent:
+            for warning in bindings.load_warnings:
+                self._log(f"[键位] {warning}")
             for issue in issues[:5]:
                 self._log(f"[键位] {issue.message}")
         self._update_transport_state()
@@ -823,6 +633,8 @@ class MainWindow(QMainWindow):
             raise ValueError(f"键位配置读取失败: {exc}") from exc
         if missing:
             self._log("提示：键位配置不存在，使用内置默认键位。")
+        for warning in bindings.load_warnings:
+            self._log(f"[键位] {warning}")
         errors = [issue.message for issue in bindings.validate() if issue.is_error]
         if errors:
             raise ValueError("键位配置存在错误：\n" + "\n".join(errors[:5]))
@@ -870,57 +682,34 @@ class MainWindow(QMainWindow):
         Raises:
             ValueError: 曲谱、键位或参数不合法。
         """
-        if self._selected_path is None or self._parsed_info is None:
-            raise ValueError("请先选择可播放的 MIDI 文件")
-        if not self._parsed_info.notes:
-            raise ValueError("当前 MIDI 没有可播放的音符")
+        if self._selected_path is None or self._song is None:
+            raise ValueError("请先选择可播放的曲谱")
+        if not self._song.notes:
+            raise ValueError("当前曲谱没有可播放的音符")
 
-        profile = self._current_profile()
         keybinds = self._load_keybinds_or_raise()
-        min_interval = max(
-            self._min_interval_spin.value(), profile.note_interval_ms
-        )
-        if min_interval > self._min_interval_spin.value():
-            self._log(
-                f"提示：{profile.name} 建议最小间隔 "
-                f"{profile.note_interval_ms} ms，已自动调整。"
-            )
+        min_interval = self._min_interval_spin.value()
         hold = self._hold_spin.value()
         if hold >= min_interval:
             raise ValueError("按住时长必须小于最小间隔")
 
-        arrange = ArrangeSettings(
-            transpose_semitones=self._transpose_spin.value(),
-            auto_transpose=self._auto_transpose_check.isChecked(),
-            fold_out_of_range=self._fold_check.isChecked(),
-            quantize_ms=10,
-            chord_window_ms=20,
-            max_polyphony=self._polyphony_spin.value(),
-            single_octave=self._single_octave_check.isChecked(),
-            melody_only=self._melody_check.isChecked(),
-        )
-        playback = PlaybackSettings(
-            min_interval_ms=min_interval,
-            hold_ms=hold,
-            tempo_scale=self._tempo_spin.value(),
-            latency_offset_ms=self._latency_spin.value(),
-        )
         pipeline = PipelineSettings(
-            track=self._current_track(),
-            include_drums=False,
-            initial_octave=(
-                profile.start_octave
-                if profile.octave_mode == "toggle"
-                else (
-                    0
-                    if self._octave_reset_check.isChecked()
-                    else profile.start_octave
-                )
+            group=GroupSettings(
+                quantize_ms=10,
+                chord_window_ms=20,
+                max_polyphony=self._polyphony_spin.value(),
             ),
-            arrange=arrange,
-            split_gap_ms=100,
-            mono_gap_ms=80,
-            playback=playback,
+            playback=PlaybackSettings(
+                min_interval_ms=min_interval,
+                hold_ms=hold,
+                tempo_scale=self._tempo_spin.value(),
+                latency_offset_ms=self._latency_spin.value(),
+            ),
+            initial_octave=(
+                0
+                if self._octave_reset_check.isChecked()
+                else harp.START_OCTAVE
+            ),
         )
         player_config = PlayerConfig(
             countdown_seconds=self._countdown_spin.value(),
@@ -930,8 +719,7 @@ class MainWindow(QMainWindow):
             verbose=False,
         )
         return PlaybackRequest(
-            midi_path=self._selected_path,
-            profile=profile,
+            song_path=self._selected_path,
             keybinds=keybinds,
             pipeline_settings=pipeline,
             player_config=player_config,
@@ -946,7 +734,7 @@ class MainWindow(QMainWindow):
         self._stop_preview(silent=True)
         try:
             request = self._build_playback_request()
-        except (ValueError, ArrangeError, PlaybackError, PlayerError) as exc:
+        except (ValueError, PlaybackError, PlayerError) as exc:
             self._show_error("无法播放", str(exc))
             return
 
@@ -960,12 +748,9 @@ class MainWindow(QMainWindow):
         if self._session_active:
             return
         self._stop_preview(silent=True)
-        profile = self._current_profile()
         try:
             keybinds = self._load_keybinds_or_raise()
-            min_interval = max(
-                self._min_interval_spin.value(), profile.note_interval_ms
-            )
+            min_interval = self._min_interval_spin.value()
             hold = self._hold_spin.value()
             if hold >= min_interval:
                 raise ValueError("按住时长必须小于最小间隔")
@@ -981,7 +766,6 @@ class MainWindow(QMainWindow):
             return
 
         request = ScaleTestRequest(
-            profile=profile,
             keybinds=keybinds,
             player_config=player_config,
             min_interval_ms=min_interval,
@@ -1057,7 +841,7 @@ class MainWindow(QMainWindow):
         Args:
             result: 管线结果。
         """
-        for line in pipeline_log_lines(result, self._current_profile()):
+        for line in pipeline_log_lines(result):
             self._log(line)
 
     def _on_worker_progress(
@@ -1172,12 +956,12 @@ class MainWindow(QMainWindow):
         self._update_transport_state()
 
     def _update_transport_state(self) -> None:
-        """刷新播放按钮和轨道选择状态。"""
+        """刷新播放按钮状态。"""
         active = self._session_active
         has_song = (
             self._selected_path is not None
-            and self._parsed_info is not None
-            and bool(self._parsed_info.notes)
+            and self._song is not None
+            and bool(self._song.notes)
         )
         self._playback_panel.set_state(active, has_song, self._keybind_status_ok)
         self._playback_panel.set_preview_state(
@@ -1224,7 +1008,7 @@ class MainWindow(QMainWindow):
             self,
             "关于 GW2 Music",
             "GW2 Music\n\n"
-            "激战2 乐器演奏辅助工具。\n"
+            "激战2 竖琴演奏辅助工具。\n"
             "仅用于乐器演奏和作曲，播放时玩家必须在场。\n"
             "工具不注入、不读取、不修改游戏进程。",
         )

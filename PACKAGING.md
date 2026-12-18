@@ -16,9 +16,8 @@
 
 `GW2Music.spec` 会打包：
 
-- `profiles/instruments.json`：只读乐器配置。
-- `examples/*.mid`：内置自检/演示曲谱。
-- mido 的元数据和文件解析模块。
+- `songs/gw2mb/*.abc`：内置的 5 首竖琴示例曲谱。
+- mido 的元数据和 MIDI 导出模块（仅用于本地试听）。
 - PySide6 的 Qt 插件。
 
 ## 自检
@@ -31,16 +30,15 @@ $process.ExitCode
 退出码为 `0` 表示：
 
 - Qt 平台插件加载成功。
-- 乐器配置从打包资源读取成功。
+- 内置示例 ABC 能从打包资源读取并解析。
 - 主窗口构造成功。
-- mido 能解析内置 MIDI。
 - 试听临时 MIDI 能生成。
 
 ## 运行时配置
 
 - 键位配置优先保存到 exe 同级的 `profiles/keybinds.json`；目录不可写时回退到 `%APPDATA%\GW2Music\profiles\keybinds.json`。
-- 窗口状态、乐器、参数、播放列表和快捷键保存在 Windows QSettings（`HKCU\Software\GW2Music`）。
-- 内置乐器配置是只读资源，不会在 exe 外生成副本。
+- 窗口状态、演奏参数、播放列表和快捷键保存在 Windows QSettings（`HKCU\Software\GW2Music`）。
+- 粘贴导入的曲谱默认保存到 exe 同级的 `songs/gw2mb/`。
 
 ## 分发注意事项
 

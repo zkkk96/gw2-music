@@ -3,7 +3,7 @@
 
 from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 
-# mido uses MIDI file parsing only; exclude optional MIDI device backends.
+# mido 只用于本地试听和 MIDI 导出，排除可选的设备后端。
 hiddenimports = [
     module
     for module in collect_submodules("mido")
@@ -11,9 +11,8 @@ hiddenimports = [
 ]
 
 datas = [
-    ("profiles/instruments.json", "profiles"),
-    ("examples/demo_scale.mid", "examples"),
-    ("examples/demo_twinkle.mid", "examples"),
+    ("songs/gw2mb", "songs/gw2mb"),
+    ("assets/icon.png", "assets"),
 ]
 datas += copy_metadata("mido")
 
@@ -39,6 +38,7 @@ exe = EXE(
     a.datas,
     [],
     name="GW2Music",
+    icon="assets/icon.ico",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

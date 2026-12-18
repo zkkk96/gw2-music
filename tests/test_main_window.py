@@ -16,12 +16,10 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 try:
-    import mido
     from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication
 
     from core.hotkey_config import HotkeyConfig
-    from core.instrument import load_profiles
     from core.keys import parse_chord
     from ui.main_window import MainWindow
 
@@ -91,43 +89,6 @@ class FakePreview:
         self.stopped = True
 
 
-def _write_midi(path: Path) -> None:
-    """写入测试 MIDI。
-
-    Args:
-        path: 输出路径。
-    """
-    midi = mido.MidiFile(type=1, ticks_per_beat=480)
-    conductor = mido.MidiTrack()
-    conductor.append(mido.MetaMessage("track_name", name="Conductor", time=0))
-    conductor.append(
-        mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(120), time=0)
-    )
-    midi.tracks.append(conductor)
-
-    melody = mido.MidiTrack()
-    melody.append(mido.MetaMessage("track_name", name="Melody", time=0))
-    for pitch in (60, 64, 67):
-        melody.append(
-            mido.Message("note_on", note=pitch, velocity=100, channel=0, time=0)
-        )
-        melody.append(
-            mido.Message("note_off", note=pitch, velocity=0, channel=0, time=480)
-        )
-    midi.tracks.append(melody)
-
-    bass = mido.MidiTrack()
-    bass.append(mido.MetaMessage("track_name", name="Bass", time=0))
-    bass.append(
-        mido.Message("note_on", note=48, velocity=90, channel=1, time=0)
-    )
-    bass.append(
-        mido.Message("note_off", note=48, velocity=0, channel=1, time=1440)
-    )
-    midi.tracks.append(bass)
-    midi.save(path)
-
-
 @unittest.skipIf(_IMPORT_ERROR is not None, f"依赖未安装: {_IMPORT_ERROR}")
 class MainWindowTests(unittest.TestCase):
     """主窗口测试。"""
@@ -136,7 +97,6 @@ class MainWindowTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         """创建 QApplication。"""
         cls.app = QApplication.instance() or QApplication([])
-        cls.profiles = load_profiles()
 
     def setUp(self) -> None:
         """创建临时配置和窗口。"""
@@ -144,20 +104,31 @@ class MainWindowTests(unittest.TestCase):
         self.root = Path(self.temp_dir.name)
         self.settings_path = self.root / "settings.ini"
         self.keybinds_path = self.root / "keybinds.json"
-        self.midi_path = self.root / "song.mid"
-        _write_midi(self.midi_path)
+        self.abc_path = self.root / "song.abc"
+        self.abc_path.write_text(
+            "X:1\nT:ABC Song\nL:1/4\nQ:1/4=120\nK:C\nC E G c|\n",
+            encoding="utf-8",
+        )
         self.settings = QSettings(
             str(self.settings_path), QSettings.Format.IniFormat
         )
         self.backend = FakeBackend()
         self.preview = FakePreview()
-        self.window = MainWindow(
-            self.profiles,
+        self.window = self._make_window()
+
+    def _make_window(self) -> MainWindow:
+        """创建测试窗口。
+
+        Returns:
+            主窗口。
+        """
+        return MainWindow(
             keybinds_path=self.keybinds_path,
             settings=self.settings,
             backend_factory=lambda: self.backend,
             enable_global_hotkeys=False,
             preview_factory=lambda: self.preview,
+            load_samples=False,
         )
 
     def tearDown(self) -> None:
@@ -174,53 +145,37 @@ class MainWindowTests(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def test_initial_state(self) -> None:
-        """初始状态应显示全部乐器且播放不可用。"""
-        self.assertEqual(
-            self.window._instrument_combo.count(), len(self.profiles)
-        )
+        """初始状态应显示空列表且播放不可用。"""
         self.assertEqual(self.window._playlist.count(), 0)
         self.assertFalse(self.window._play_button.isEnabled())
         self.assertTrue(self.window._keybind_status_label.text())
 
-    def test_add_song_populates_tracks(self) -> None:
-        """添加曲谱后应解析并填充轨道。"""
-        self.window._add_playlist_paths([self.midi_path])
+    def test_add_song_populates_info(self) -> None:
+        """添加曲谱后应解析并显示信息。"""
+        self.window._add_playlist_paths([self.abc_path])
         self.app.processEvents()
 
         self.assertEqual(self.window._playlist.count(), 1)
-        self.assertIsNotNone(self.window._parsed_info)
-        self.assertEqual(self.window._track_combo.count(), 4)
+        self.assertIsNotNone(self.window._song)
+        self.assertEqual(self.window._song.title, "ABC Song")
         self.assertTrue(self.window._play_button.isEnabled())
 
     def test_build_playback_request(self) -> None:
-        """播放请求应包含当前曲谱、轨道和参数。"""
-        self.window._add_playlist_paths([self.midi_path])
+        """播放请求应包含当前曲谱和参数。"""
+        self.window._add_playlist_paths([self.abc_path])
         self.app.processEvents()
-        self.window._track_combo.setCurrentIndex(2)
+        self.window._polyphony_spin.setValue(4)
 
         request = self.window._build_playback_request()
-        self.assertEqual(request.midi_path, self.midi_path)
-        self.assertEqual(request.pipeline_settings.track, 1)
-        self.assertEqual(request.profile.instrument_id, "c_major")
-        # 主窗口自己管理全局热键，worker 不再重复注册。
+        self.assertEqual(request.song_path, self.abc_path.resolve())
+        self.assertEqual(request.pipeline_settings.group.max_polyphony, 4)
         self.assertFalse(request.enable_hotkeys)
         self.assertEqual(request.player_config.countdown_seconds, 5.0)
 
-    def test_instrument_change_is_saved(self) -> None:
-        """切换乐器应更新当前配置并写入设置。"""
-        index = self.window._instrument_combo.findData("e_major_flute")
-        self.window._instrument_combo.setCurrentIndex(index)
-        self.app.processEvents()
-
-        self.assertEqual(self.window._current_profile().instrument_id, "e_major_flute")
-        self.assertEqual(self.settings.value("instrument/id"), "e_major_flute")
-
     def test_settings_roundtrip(self) -> None:
-        """关闭后重新打开应恢复乐器、参数和曲谱列表。"""
+        """关闭后重新打开应恢复参数和曲谱列表。"""
         self.window._tempo_spin.setValue(1.25)
-        index = self.window._instrument_combo.findData("e_major_flute")
-        self.window._instrument_combo.setCurrentIndex(index)
-        self.window._add_playlist_paths([self.midi_path])
+        self.window._add_playlist_paths([self.abc_path])
         self.window._save_settings()
         self.window.close()
 
@@ -228,18 +183,15 @@ class MainWindowTests(unittest.TestCase):
             str(self.settings_path), QSettings.Format.IniFormat
         )
         second = MainWindow(
-            self.profiles,
             keybinds_path=self.keybinds_path,
             settings=settings,
             backend_factory=lambda: FakeBackend(),
             enable_global_hotkeys=False,
             preview_factory=lambda: FakePreview(),
+            load_samples=False,
         )
         try:
             self.assertAlmostEqual(second._tempo_spin.value(), 1.25)
-            self.assertEqual(
-                second._instrument_combo.currentData(), "e_major_flute"
-            )
             self.assertEqual(second._playlist.count(), 1)
         finally:
             second.close()
@@ -248,37 +200,17 @@ class MainWindowTests(unittest.TestCase):
 
     def test_abc_song_can_be_loaded(self) -> None:
         """ABC 曲谱应能添加到列表并加载。"""
-        abc_path = self.root / "tune.abc"
-        abc_path.write_text(
-            "X:1\nT:ABC Song\nL:1/4\nQ:1/4=120\nK:C\nC D E F|\n",
-            encoding="utf-8",
-        )
-        self.window._add_playlist_paths([abc_path])
+        self.window._add_playlist_paths([self.abc_path])
         self.app.processEvents()
 
-        self.assertIsNotNone(self.window._parsed_info)
-        self.assertEqual(len(self.window._parsed_info.notes), 4)
-        self.assertEqual(self.window._track_combo.count(), 2)
+        self.assertIsNotNone(self.window._song)
+        self.assertEqual(len(self.window._song.notes), 4)
         self.assertTrue(self.window._play_button.isEnabled())
         self.assertIn("ABC Song", self.window._log_panel.view.toPlainText())
 
-    def test_flute_request_uses_start_octave(self) -> None:
-        """长笛没有独立降八度键，映射应从乐器默认八度开始。"""
-        index = self.window._instrument_combo.findData("e_major_flute")
-        self.window._instrument_combo.setCurrentIndex(index)
-        self.window._add_playlist_paths([self.midi_path])
-        self.app.processEvents()
-
-        request = self.window._build_playback_request()
-        self.assertEqual(request.profile.octave_mode, "toggle")
-        self.assertEqual(
-            request.pipeline_settings.initial_octave,
-            request.profile.start_octave,
-        )
-
     def test_local_preview(self) -> None:
         """本地试听应把当前曲谱交给试听播放器，不发送按键。"""
-        self.window._add_playlist_paths([self.midi_path])
+        self.window._add_playlist_paths([self.abc_path])
         self.app.processEvents()
 
         self.window._on_preview_clicked()
@@ -293,7 +225,7 @@ class MainWindowTests(unittest.TestCase):
 
     def test_playback_session(self) -> None:
         """通过 QThread 完整执行一次短播放。"""
-        self.window._add_playlist_paths([self.midi_path])
+        self.window._add_playlist_paths([self.abc_path])
         self.app.processEvents()
         self.window._countdown_spin.setValue(0)
         self.window._allow_any_check.setChecked(True)
@@ -338,12 +270,12 @@ class MainWindowTests(unittest.TestCase):
             str(self.settings_path), QSettings.Format.IniFormat
         )
         second = MainWindow(
-            self.profiles,
             keybinds_path=self.keybinds_path,
             settings=settings,
             backend_factory=lambda: FakeBackend(),
             enable_global_hotkeys=False,
             preview_factory=lambda: FakePreview(),
+            load_samples=False,
         )
         try:
             config = second._hotkey_manager.config
@@ -355,16 +287,44 @@ class MainWindowTests(unittest.TestCase):
             second.deleteLater()
             self.app.processEvents()
 
-    def test_broken_midi_is_reported(self) -> None:
-        """损坏 MIDI 应显示解析失败且不启用播放。"""
-        broken = self.root / "broken.mid"
-        broken.write_text("not midi", encoding="utf-8")
+    def test_broken_abc_is_reported(self) -> None:
+        """损坏 ABC 应显示解析失败且不启用播放。"""
+        broken = self.root / "broken.abc"
+        broken.write_bytes(b"\xff\xfe\x00")
         self.window._add_playlist_paths([broken])
         self.app.processEvents()
 
-        self.assertIsNone(self.window._parsed_info)
+        self.assertIsNone(self.window._song)
         self.assertFalse(self.window._play_button.isEnabled())
         self.assertIn("解析失败", self.window._song_info_label.text())
+
+    def test_builtin_samples_are_loaded_on_first_run(self) -> None:
+        """首次运行且未保存列表时应加载内置示例。"""
+        settings = QSettings(
+            str(self.root / "empty.ini"), QSettings.Format.IniFormat
+        )
+        window = MainWindow(
+            keybinds_path=self.keybinds_path,
+            settings=settings,
+            backend_factory=lambda: FakeBackend(),
+            enable_global_hotkeys=False,
+            preview_factory=lambda: FakePreview(),
+            load_samples=True,
+        )
+        try:
+            self.assertEqual(window._playlist.count(), 5)
+        finally:
+            window.close()
+            window.deleteLater()
+            self.app.processEvents()
+
+    def test_imported_song_is_added(self) -> None:
+        """粘贴导入返回的路径应加入播放列表。"""
+        self.window._on_song_imported(str(self.abc_path))
+        self.app.processEvents()
+
+        self.assertEqual(self.window._playlist.count(), 1)
+        self.assertIsNotNone(self.window._song)
 
 
 if __name__ == "__main__":
